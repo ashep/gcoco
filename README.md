@@ -67,14 +67,14 @@ Raspberry Pi next to the machine, over its HTTP API. Set it up in **GcoCo ▸ Se
 - **User** and **Password**: only if CNCjs has user accounts. The password is kept in the Keychain.
 
 **Test** checks the connection; **Save** stores the settings and enables the **Send to CNCjs** button. Sending names
-the machine and asks first, then the program shows up in CNCjs as `combined_N.gcode`, replacing the one loaded there; check it and start the job in CNCjs.
-GcoCo never starts the machine. The machine must be connected (port open) in CNCjs, and GcoCo refuses to send
-while a job is running or paused there, since CNCjs would replace it. CNCjs only accepts computers on
-the local network unless `allowRemoteAccess` is on in its `~/.cncrc`.
+the machine and asks first, then the program shows up in CNCjs as `combined_N.gcode`, replacing the one loaded there;
+check it and start the job in CNCjs. GcoCo never starts the machine. The machine must be connected (port open) in
+CNCjs, and GcoCo refuses to send while a job is running or paused there, since CNCjs would replace it. CNCjs only
+accepts computers on the local network unless `allowRemoteAccess` is on in its `~/.cncrc`.
 
-On the first connection macOS asks whether GcoCo may find devices on your local network: allow it. If you
-declined, turn GcoCo on in System Settings ▸ Privacy & Security ▸ Local Network. After updating GcoCo macOS may block
-it again while the switch still shows it allowed: turn the switch off and on.
+On the first connection macOS asks whether GcoCo may find devices on your local network: allow it. If you declined,
+turn GcoCo on in System Settings ▸ Privacy & Security ▸ Local Network. After updating GcoCo macOS may block it again
+while the switch still shows it allowed: turn the switch off and on.
 
 ### Fast travel
 
