@@ -1,3 +1,4 @@
+import AppKit
 import GcocoCore
 import SwiftUI
 
@@ -35,7 +36,8 @@ struct Viewport {
 }
 
 /// The current sheet: work area, grid and toolpaths. Pieces can be dragged
-/// with the mouse and nudged with the arrow keys (Shift for 10 mm).
+/// with the mouse, nudged with the arrow keys (Shift for 10 mm) and turned 90°
+/// with R (Shift+R clockwise).
 struct SheetCanvas: View {
     @Bindable var project: Project
     @State private var drag: DragState = .idle
@@ -44,7 +46,8 @@ struct SheetCanvas: View {
     enum DragState {
         case idle
         case empty
-        case piece(id: UUID, startOffset: Point)
+        /// `before` is the state when the drag started: the whole drag is one undo step.
+        case piece(id: UUID, startOffset: Point, before: Project.Snapshot)
     }
 
     var body: some View {
@@ -68,6 +71,14 @@ struct SheetCanvas: View {
             }
             return .handled
         }
+        // SwiftUI matches characters, not physical keys: on a Russian layout the R key types "к".
+        .onKeyPress(characters: CharacterSet(charactersIn: "rRкК")) { press in
+            // ⌘R and friends belong to the Piece menu.
+            guard let id = project.selection, press.modifiers.isDisjoint(with: [.command, .option, .control])
+            else { return .ignored }
+            project.rotate(id, clockwise: press.characters == "R" || press.characters == "К")
+            return .handled
+        }
         .onDeleteCommand {
             if let id = project.selection { project.remove(id) }
         }
@@ -79,22 +90,43 @@ struct SheetCanvas: View {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
                 if case .idle = drag {
+                    // A number field being edited keeps the keyboard otherwise, and
+                    // Backspace would then erase its text instead of the piece.
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                     focused = true
                     if let hit = hitTest(vp.mm(v.startLocation), tolerance: 3 / vp.scale) {
                         project.select(hit.id)
-                        drag = .piece(id: hit.id, startOffset: hit.offset)
+                        drag = .piece(id: hit.id, startOffset: hit.offset, before: project.snapshot())
                     } else {
                         project.select(nil)
                         drag = .empty
                     }
                 }
-                if case .piece(let id, let start) = drag {
-                    let moved = start + Point(x: v.translation.width / vp.scale, y: -v.translation.height / vp.scale)
-                    // Round to 0.1 mm so positions stay readable.
-                    project.setOffset(id, Point(x: (moved.x * 10).rounded() / 10, y: (moved.y * 10).rounded() / 10))
+                if case .piece(let id, let start, _) = drag, let piece = project.piece(id) {
+                    project.setOffset(id, dragged(start, by: v.translation, box: piece.box, vp))
                 }
             }
-            .onEnded { _ in drag = .idle }
+            .onEnded { _ in
+                if case .piece(_, _, let before) = drag { project.recordUndo(before) }
+                drag = .idle
+            }
+    }
+
+    /// Offset after dragging by `translation` (view points). The piece's corner
+    /// snaps to multiples of `project.snap`; with snapping off, or with Option
+    /// held, the piece moves freely in 0.1 mm steps. A click, or a drag back to
+    /// where it started, leaves the offset exactly as it was, so packed pieces
+    /// never shift by accident.
+    private func dragged(_ start: Point, by translation: CGSize, box: BBox, _ vp: Viewport) -> Point {
+        guard hypot(translation.width, translation.height) >= 2 else { return start }
+        let delta = Point(x: translation.width / vp.scale, y: -translation.height / vp.scale)
+        let snap = project.snap
+        if snap <= 0 || NSEvent.modifierFlags.contains(.option) {
+            return start + Point(x: (delta.x * 10).rounded() / 10, y: (delta.y * 10).rounded() / 10)
+        }
+        let corner = Point(x: box.minX, y: box.minY) + start + delta
+        let snapped = Point(x: (corner.x / snap).rounded() * snap, y: (corner.y / snap).rounded() * snap)
+        return snapped - Point(x: box.minX, y: box.minY)
     }
 
     /// Topmost piece whose bounding box contains `p`; the selected piece is on top.
@@ -137,7 +169,6 @@ struct SheetCanvas: View {
             }
 
             let t = vp.transform(offset: item.offset)
-            ctx.stroke(path.rapid.applying(t), with: .color(color.opacity(0.3)), lineWidth: 0.6)
             ctx.stroke(path.cut.applying(t), with: .color(color), lineWidth: selected ? 1.6 : 1.1)
 
             ctx.stroke(frame, with: .color(problem ? .red : color.opacity(selected ? 0.9 : 0.45)),

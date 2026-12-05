@@ -1,0 +1,67 @@
+import Foundation
+
+/// A layout as stored between launches: every piece's source G-code, name and
+/// rotation, and where each piece sits on which sheet. Geometry is not stored;
+/// it is parsed again on load, so the file stays valid when the parser changes.
+public struct SavedLayout: Codable, Equatable, Sendable {
+    public struct SavedPiece: Codable, Equatable, Sendable {
+        public var id: UUID
+        public var name: String
+        /// Source lines joined with "\n".
+        public var text: String
+        /// Counter-clockwise turn in degrees: 0, 90, 180 or 270.
+        public var rotation: Int
+    }
+
+    public struct SavedItem: Codable, Equatable, Sendable {
+        public var id: UUID
+        public var x: Double
+        public var y: Double
+    }
+
+    public static let currentVersion = 1
+
+    public var version = SavedLayout.currentVersion
+    /// In the order they were added (keeps colours stable).
+    public var pieces: [SavedPiece]
+    public var sheets: [[SavedItem]]
+    public var currentSheet: Int
+
+    public init(pieces: [Piece], sheets: [[(id: UUID, offset: Point)]], currentSheet: Int) {
+        self.pieces = pieces.map {
+            SavedPiece(id: $0.id, name: $0.name, text: $0.lines.joined(separator: "\n"), rotation: $0.rotation.degrees)
+        }
+        self.sheets = sheets.map { $0.map { SavedItem(id: $0.id, x: $0.offset.x, y: $0.offset.y) } }
+        self.currentSheet = currentSheet
+    }
+
+    public enum LoadError: Error, Equatable {
+        case unsupportedVersion(Int)
+    }
+
+    /// Parses every piece again and turns it as it was. Pieces that no longer
+    /// parse, and sheet entries without a piece, are dropped.
+    public func restore() throws -> (pieces: [Piece], sheets: [[(id: UUID, offset: Point)]]) {
+        guard version <= SavedLayout.currentVersion else { throw LoadError.unsupportedVersion(version) }
+        var restored: [Piece] = []
+        for saved in pieces {
+            guard let parsed = try? Parser.parse(text: saved.text, name: saved.name) else { continue }
+            let piece = Piece(id: saved.id, name: saved.name, lines: parsed.lines, box: parsed.box, segments: parsed.segments)
+            restored.append(piece.rotated(by: Rotation(rawValue: saved.rotation) ?? .none))
+        }
+        let known = Set(restored.map(\.id))
+        let items = sheets
+            .map { $0.filter { known.contains($0.id) }.map { (id: $0.id, offset: Point(x: $0.x, y: $0.y)) } }
+            .filter { !$0.isEmpty }
+        return (restored, items)
+    }
+
+    public func write(to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+
+    public static func read(from url: URL) throws -> SavedLayout {
+        try JSONDecoder().decode(SavedLayout.self, from: Data(contentsOf: url))
+    }
+}

@@ -32,13 +32,19 @@ func piece(_ name: String, _ minX: Double, _ minY: Double, _ maxX: Double, _ max
     Piece(name: name, lines: [], box: BBox(minX: minX, minY: minY, maxX: maxX, maxY: maxY), segments: [])
 }
 
+func near(_ a: Double, _ b: Double, _ tol: Double = 1e-3) -> Bool { abs(a - b) <= tol }
+func near(_ a: BBox, _ b: BBox) -> Bool {
+    near(a.minX, b.minX) && near(a.minY, b.minY) && near(a.maxX, b.maxX) && near(a.maxY, b.maxY)
+}
+func near(_ a: Point, _ b: Point) -> Bool { near(a.x, b.x) && near(a.y, b.y) }
+
 // MARK: - Parser
 
 test("Parser/SimpleMoves") {
     let p = try Parser.parse(text: "\nG21\nG90\nG0 X10 Y5\nG1 X30 Y20 F500\nG0 X0 Y0\n", name: "a")
     check(p.box == BBox(minX: 0, minY: 0, maxX: 30, maxY: 20), "got \(p.box)")
     check(p.segments.count == 3, "segments: \(p.segments.count)")
-    check(p.segments[0].rapid && !p.segments[1].rapid, "rapid flags wrong")
+    check(p.segments[0].travel && !p.segments[1].travel, "travel flags wrong")
 }
 
 test("Parser/RelativeMode") {
@@ -57,13 +63,38 @@ test("Parser/Arc") {
     let p = try Parser.parse(text: "G90\nG0 X10 Y0\nG3 X0 Y10 I-10 J0\n", name: "a")
     check(p.box.maxX >= 9.9 && p.box.maxY >= 9.9, "arc bounding box too small: \(p.box)")
     check(p.box.minX >= -0.1 && p.box.minY >= -0.1, "arc bounding box too large: \(p.box)")
-    check(p.segments.filter { !$0.rapid }.count >= 36, "arc not sampled into segments")
+    check(p.segments.filter { !$0.travel }.count >= 36, "arc not sampled into segments")
 }
 
 test("Parser/ModalMovesAndComments") {
     let text = "(header)\n; note\nG1 X1 Y1 ; inline\nX5 F200 (move)\nY7\n"
     let p = try Parser.parse(text: text, name: "a")
     check(p.box == BBox(minX: 1, minY: 1, maxX: 5, maxY: 7), "got \(p.box)")
+}
+
+test("Parser/FeedMovesAboveStockAreTravel") {
+    // Fusion for Personal Use writes travel as G1 at a safe height.
+    let text = "G0 X0 Y0\nZ15\nG1 Z5 F200\nZ-1\nX10\nZ5\nY10\nZ0.2\nZ-1\nX0\nG0 Z15\nX5 Y5\n"
+    let p = try Parser.parse(text: text, name: "f")
+    let kinds = p.segments.map { "\($0.to.x),\($0.to.y) \($0.travel ? "travel" : "cut")" }
+    check(kinds == ["10.0,0.0 cut", "10.0,10.0 travel", "0.0,10.0 cut", "5.0,5.0 travel"], "\(kinds)")
+}
+
+test("Parser/NoZMeansCut") {
+    let p = try Parser.parse(text: "G1 X10 Y0\nX10 Y10\n", name: "a")
+    check(p.segments.allSatisfy { !$0.travel }, "moves without a known Z must count as cuts")
+}
+
+test("Parser/ModalArcContinuation") {
+    // The second half circle has no G3 word; it continues the arc mode.
+    let p = try Parser.parse(text: "G0 X1 Y0\nG1 Z-1 F100\nG3 X-1 Y0 I-1 J0\nX1 Y0 I1 J0\nG1 Z5\n", name: "h")
+    check(near(p.box, BBox(minX: -1, minY: -1, maxX: 1, maxY: 1)), "box \(p.box)")
+    check(p.segments.dropFirst().allSatisfy { !$0.travel }, "arc counted as travel")
+}
+
+test("Parser/FullCircle") {
+    let p = try Parser.parse(text: "G0 X1 Y0\nG2 X1 Y0 I-1 J0\n", name: "c")
+    check(near(p.box, BBox(minX: -1, minY: -1, maxX: 1, maxY: 1)), "box \(p.box)")
 }
 
 test("Parser/NoMoves") {
@@ -134,6 +165,24 @@ test("Packer/PlaceKeepsExistingPieces") {
     check(issues.allSatisfy(\.isEmpty), "new piece conflicts: \(issues) at \(r.batches[0][1].offset)")
 }
 
+test("Packer/FillRightMakesRows") {
+    // Four 40×30 pieces on a 100×100 sheet: two per row, rows stacked upwards.
+    let ps = (0..<4).map { piece("p\($0)", 0, 0, 40, 30) }
+    let r = Packer.pack(ps, width: 100, height: 100, spacing: 0, fill: .right)
+    let corners = Set(r.batches[0].map { $0.offset })
+    let want: Set = [Point(x: 0, y: 0), Point(x: 40, y: 0), Point(x: 0, y: 30), Point(x: 40, y: 30)]
+    check(corners == want, "corners \(corners)")
+}
+
+test("Packer/FillUpMakesColumns") {
+    // Four 40×30 pieces on a 100×100 sheet: three per column, then the next column.
+    let ps = (0..<4).map { piece("p\($0)", 0, 0, 40, 30) }
+    let r = Packer.pack(ps, width: 100, height: 100, spacing: 0, fill: .up)
+    let corners = Set(r.batches[0].map { $0.offset })
+    let want: Set = [Point(x: 0, y: 0), Point(x: 0, y: 30), Point(x: 0, y: 60), Point(x: 40, y: 0)]
+    check(corners == want, "corners \(corners)")
+}
+
 test("Packer/ManyPiecesNeverConflict") {
     var rng = SystemRandomNumberGenerator()
     var pieces: [Piece] = []
@@ -142,11 +191,13 @@ test("Packer/ManyPiecesNeverConflict") {
         let x = Double.random(in: -20...20, using: &rng), y = Double.random(in: -20...20, using: &rng)
         pieces.append(piece("p\(i)", x, y, x + w, y + h))
     }
-    let r = Packer.pack(pieces, width: 200, height: 150, spacing: 3)
-    check(r.batches.reduce(0) { $0 + $1.count } == 60, "lost pieces")
-    for b in r.batches {
-        let issues = LayoutCheck.issues(in: b, width: 200, height: 150, spacing: 3)
-        check(issues.allSatisfy(\.isEmpty), "conflicts: \(issues)")
+    for fill in FillDirection.allCases {
+        let r = Packer.pack(pieces, width: 200, height: 150, spacing: 3, fill: fill)
+        check(r.batches.reduce(0) { $0 + $1.count } == 60, "lost pieces (\(fill))")
+        for b in r.batches {
+            let issues = LayoutCheck.issues(in: b, width: 200, height: 150, spacing: 3)
+            check(issues.allSatisfy(\.isEmpty), "conflicts (\(fill)): \(issues)")
+        }
     }
 }
 
@@ -194,6 +245,229 @@ test("Combiner/WriteFiles") {
     check(urls.map(\.lastPathComponent) == ["combined_1.gcode", "combined_2.gcode"], "names \(urls)")
     let second = try String(contentsOf: urls[1], encoding: .utf8)
     check(second.hasPrefix("; gcoco combined file 2 of 2\n"), "header:\n\(second)")
+}
+
+// MARK: - Rotation
+
+let sampleProgram = """
+    G21
+    G90
+    G0 Z5
+    G0 X5 Y2
+    G1 Z-1 F100
+    G1 X45 Y2 F800
+    Y22
+    X5 ; modal
+    G01 Y2
+    G0 X20 Y12
+    G3 X30 Y12 I5 J0
+    G02 X20 Y12 I-5 J0
+    G0 Z5
+    M30
+
+    """
+
+
+test("Rotation/FullTurnIsIdentity") {
+    let p = try Parser.parse(text: sampleProgram, name: "s")
+    var r = p
+    for _ in 0..<4 { r = r.rotated(by: .ccw90) }
+    check(r.rotation == .none && r.id == p.id, "rotation \(r.rotation)")
+    check(r.box == p.box, "box \(r.box) != \(p.box)")
+    let q = p.rotated(by: .ccw90)
+    check(q.box == BBox(minX: -22, minY: 5, maxX: -2, maxY: 45), "90° box \(q.box)")
+    check(p.rotated(by: .ccw180).rotated(by: .ccw270).rotation == .ccw90, "rotation does not add up")
+}
+
+test("Combiner/RotatedLines") {
+    // (x, y) -> (-y, x), then offset (5, 0).
+    let p = try Parser.parse(text: "G0 X0 Y0\nG1 X10 Y0 F300\nG1 Y5\nX0\nG0 Z5\n", name: "r").rotated(by: .ccw90)
+    check(p.box == BBox(minX: -5, minY: 0, maxX: 0, maxY: 10), "box \(p.box)")
+    let out = Combiner.render([Placement(piece: p, offset: Point(x: 5, y: 0))], safeZ: 3, number: 1, total: 1)
+    for expected in ["G0 X5.000 Y0.000", "G1 X5.000 Y10.000 F300.000", "G1 X0.000 Y10.000", "\nX0.000 Y0.000\n", "G0 Z5.000"] {
+        check(out.contains(expected), "missing \(expected.debugDescription):\n\(out)")
+    }
+    var state = Combiner.ToolState(position: Point(x: 10, y: 0))
+    let arc = Combiner.transform("G3 X0 Y10 I-10 J0", by: .zero, rotation: .ccw90, state: &state)
+    check(arc == "G3 X-10.000 Y0.000 I0.000 J-10.000", "arc: \(arc ?? "nil")")
+}
+
+test("Combiner/RotatedOutputMatchesPreview") {
+    // Whatever the rotation, the toolpath written to the file must be exactly the
+    // one the app previews and the packer measured.
+    let base = try Parser.parse(text: sampleProgram, name: "s")
+    for rotation in Rotation.allCases {
+        let p = base.rotated(by: rotation)
+        let offset = Point(x: 20 - p.box.minX, y: 30 - p.box.minY)
+        let out = Combiner.render([Placement(piece: p, offset: offset)], safeZ: 3, number: 1, total: 1)
+        let lines = Lexer.lines(of: out)
+        let start = lines.firstIndex { $0.hasPrefix("; === piece") }! + 2
+        let end = lines.lastIndex(of: "")!
+        let written = try Parser.parse(text: lines[start..<end].joined(separator: "\n"), name: "w")
+
+        // Both toolpaths start with a move from their own origin; compare from the first target on.
+        let got = written.segments.dropFirst(), want = p.segments.dropFirst()
+        let ends = got.flatMap { [$0.from, $0.to] }
+        let box = BBox(minX: ends.map(\.x).min()!, minY: ends.map(\.y).min()!,
+                       maxX: ends.map(\.x).max()!, maxY: ends.map(\.y).max()!)
+        check(near(box, p.box.offset(by: offset)), "\(rotation): box \(box) != \(p.box.offset(by: offset))")
+        check(got.count == want.count, "\(rotation): \(got.count) segments, want \(want.count)")
+        for (w, e) in zip(got, want) where !(near(w.from, e.from + offset) && near(w.to, e.to + offset)) {
+            check(false, "\(rotation): segment \(w) != \(e) + offset")
+            break
+        }
+    }
+}
+
+test("Combiner/UnrotatedUnchanged") {
+    let p = try Parser.parse(text: sampleProgram, name: "s")
+    for line in p.lines {
+        var state = Combiner.ToolState()
+        check(Combiner.transform(line, by: Point(x: 3, y: 4)) ==
+              Combiner.transform(line, by: Point(x: 3, y: 4), rotation: .none, state: &state), "differs: \(line)")
+    }
+}
+
+test("Packer/RotatesWhenNeeded") {
+    let long = piece("long", 0, 0, 100, 20)
+    check(Packer.pack([long], width: 30, height: 120, spacing: 1).unplaced.count == 1, "fits without rotation?")
+    let r = Packer.pack([long], width: 30, height: 120, spacing: 1, rotate: true)
+    check(r.unplaced.isEmpty && r.batches.count == 1, "not placed: \(r.unplaced.map(\.name))")
+    let placed = r.batches[0][0]
+    check(placed.piece.rotation == .ccw90, "rotation \(placed.piece.rotation)")
+    check(LayoutCheck.issues(in: r.batches[0], width: 30, height: 120, spacing: 1) == [[]], "conflicts")
+}
+
+test("Packer/RotationNeverConflicts") {
+    var rng = SystemRandomNumberGenerator()
+    var pieces: [Piece] = []
+    for i in 0..<80 {
+        let w = Double.random(in: 5...120, using: &rng), h = Double.random(in: 5...30, using: &rng)
+        pieces.append(piece("p\(i)", 0, 0, w, h))
+    }
+    let plain = Packer.pack(pieces, width: 200, height: 150, spacing: 3)
+    let turned = Packer.pack(pieces, width: 200, height: 150, spacing: 3, rotate: true)
+    check(turned.batches.reduce(0) { $0 + $1.count } == 80, "lost pieces")
+    for b in turned.batches {
+        check(LayoutCheck.issues(in: b, width: 200, height: 150, spacing: 3).allSatisfy(\.isEmpty), "conflicts")
+    }
+    print("       sheets without rotation: \(plain.batches.count), with: \(turned.batches.count)")
+}
+
+test("Packer/SquareNotRotated") {
+    let r = Packer.pack([piece("sq", 0, 0, 10, 10)], width: 100, height: 100, spacing: 0, rotate: true)
+    check(r.batches[0][0].piece.rotation == .none, "square piece was rotated")
+}
+
+// MARK: - Rapid travel
+
+/// Lines of the piece section of a rendered batch.
+func pieceLines(_ out: String) -> [String] {
+    let lines = Lexer.lines(of: out)
+    let start = lines.firstIndex { $0.hasPrefix("; === piece") }! + 2
+    return Array(lines[start..<lines.lastIndex(of: "")!])
+}
+
+let fusionTravel = """
+    G0 X10 Y10
+    Z15
+    G1 Z15 F200
+    Z5
+    Z0.2
+    Z-1.05
+    G3 X9 Y10 I-0.5 J0
+    X10 Y10 I0.5 J0
+    G1 Z5
+    Y50
+    Z0.2
+    Z-1.05
+    X20
+    G1 Z15
+    X0 Y0
+    Z2
+
+    """
+
+test("Rapid/HighFeedTravelBecomesG0") {
+    let p = Placement(piece: try Parser.parse(text: fusionTravel, name: "f"), offset: .zero)
+    let out = pieceLines(Combiner.render([p], safeZ: 3, rapidAbove: 5, number: 1, total: 1))
+    let want = [
+        "G0 X10.000 Y10.000",
+        "Z15.000",
+        "G0 Z15.000 F200.000", // 15 -> 15: rapid; F still sets the feed rate
+        "Z5.000",              // 15 -> 5: rapid, machine already in G0
+        "G1 Z0.200",           // 5 -> 0.2 ends below 5 mm: back to G1
+        "Z-1.050",
+        "G3 X9.000 Y10.000 I-0.500 J0.000",
+        "X10.000 Y10.000 I0.500 J0.000",
+        "G1 Z5.000",           // retract out of the material stays at feed
+        "G0 Y50.000",          // travel at Z5
+        "G1 Z0.200",
+        "Z-1.050",
+        "X20.000",
+        "G1 Z5.000",           // -1.05 -> 15 is split: feed out of the stock...
+        "G0 Z15.000",          // ...then rapid up
+        "X0.000 Y0.000",       // travel at Z15, machine already in G0
+        "Z5.000",              // 15 -> 2 is split: rapid down to 5 mm...
+        "G1 Z2.000",           // ...then feed
+    ]
+    check(out == want, "got:\n\(out.joined(separator: "\n"))")
+}
+
+test("Rapid/OffKeepsLines") {
+    let p = Placement(piece: try Parser.parse(text: fusionTravel, name: "f"), offset: .zero)
+    check(Combiner.render([p], safeZ: 3, number: 1, total: 1, date: .distantPast) ==
+          Combiner.render([p], safeZ: 3, rapidAbove: nil, number: 1, total: 1, date: .distantPast), "differs")
+    check(!pieceLines(Combiner.render([p], safeZ: 3, number: 1, total: 1)).contains("G0 Y50.000"), "converted while off")
+}
+
+test("Rapid/CutPathUnchanged") {
+    // Rewriting travel must not change a single cutting move, for every rotation.
+    let base = try Parser.parse(text: sampleProgram + fusionTravel, name: "s")
+    for rotation in Rotation.allCases {
+        let p = Placement(piece: base.rotated(by: rotation), offset: Point(x: 7, y: 9))
+        let slow = try Parser.parse(text: pieceLines(Combiner.render([p], safeZ: 3, number: 1, total: 1)).joined(separator: "\n"), name: "a")
+        let fast = try Parser.parse(text: pieceLines(Combiner.render([p], safeZ: 3, rapidAbove: 5, number: 1, total: 1)).joined(separator: "\n"), name: "b")
+        let cuts = { (q: Piece) in q.segments.filter { !$0.travel }.map { [$0.from.x, $0.from.y, $0.to.x, $0.to.y] } }
+        check(cuts(slow) == cuts(fast), "\(rotation): cutting moves differ")
+        check(slow.box == fast.box, "\(rotation): box differs")
+    }
+}
+
+// MARK: - SavedLayout
+
+test("SavedLayout/RoundTrip") {
+    // Save, encode, decode and restore: same ids, names, lines, rotation,
+    // geometry and positions, and nothing for pieces that no longer exist.
+    let a = try Parser.parse(text: sampleProgram, name: "a.nc").rotated(by: .ccw90)
+    let b = try Parser.parse(text: "G0 X0 Y0\nG1 Z-1\nG1 X30 Y10\n", name: "b.nc")
+    let ghost = UUID()
+    let layout = SavedLayout(pieces: [a, b],
+                             sheets: [[(id: a.id, offset: Point(x: 12.5, y: 7)), (id: ghost, offset: .zero)],
+                                      [(id: b.id, offset: Point(x: 1, y: 2))]],
+                             currentSheet: 1)
+    let decoded = try JSONDecoder().decode(SavedLayout.self, from: JSONEncoder().encode(layout))
+    check(decoded == layout, "JSON round trip changed the layout")
+    let (pieces, sheets) = try decoded.restore()
+    check(pieces.map(\.id) == [a.id, b.id], "ids \(pieces.map(\.id))")
+    check(pieces.map(\.name) == ["a.nc", "b.nc"], "names \(pieces.map(\.name))")
+    check(pieces[0].lines == a.lines && pieces[1].lines == b.lines, "lines changed")
+    check(pieces[0].rotation == .ccw90 && pieces[1].rotation == .none, "rotation \(pieces.map(\.rotation))")
+    check(near(pieces[0].box, a.box), "box \(pieces[0].box) vs \(a.box)")
+    check(pieces[0].segments.count == a.segments.count, "segments \(pieces[0].segments.count) vs \(a.segments.count)")
+    check(sheets.map { $0.map(\.id) } == [[a.id], [b.id]], "sheets \(sheets.map { $0.map(\.id) })")
+    check(sheets[0][0].offset == Point(x: 12.5, y: 7), "offset \(sheets[0][0].offset)")
+}
+
+test("SavedLayout/NewerVersionRefused") {
+    var layout = SavedLayout(pieces: [], sheets: [], currentSheet: 0)
+    layout.version = SavedLayout.currentVersion + 1
+    do {
+        _ = try layout.restore()
+        check(false, "expected an error")
+    } catch let e as SavedLayout.LoadError {
+        check(e == .unsupportedVersion(SavedLayout.currentVersion + 1), "wrong error \(e)")
+    }
 }
 
 // MARK: - LayoutCheck

@@ -22,22 +22,35 @@ public struct PackResult: Sendable {
     public var unplaced: [Piece]
 }
 
-/// Arranges pieces with the Maximal Rectangles algorithm (best short side fit),
-/// largest area first, without rotation.
+/// Which way automatic placement fills the working area first.
+public enum FillDirection: String, CaseIterable, Sendable {
+    /// Rows along X from the origin, then upwards: the unused stock is left as a strip along the top.
+    case right
+    /// Columns along Y from the origin, then rightwards: the unused stock is left as a strip on the right.
+    case up
+}
+
+/// Arranges pieces with the Maximal Rectangles algorithm, largest area first.
+/// Each piece goes to the free position that keeps the layout lowest (filling
+/// `.right`) or leftmost (filling `.up`), so pieces fill rows or columns from the
+/// origin. With `rotate`, each piece may also be turned 90° when that places it
+/// better; its current orientation wins ties.
 public enum Packer {
     struct Rect: Equatable {
         var x, y, w, h: Double
     }
 
     /// Packs pieces into as many batches as needed.
-    public static func pack(_ pieces: [Piece], width: Double, height: Double, spacing: Double) -> PackResult {
-        place(pieces, into: [], width: width, height: height, spacing: spacing)
+    public static func pack(_ pieces: [Piece], width: Double, height: Double, spacing: Double,
+                            rotate: Bool = false, fill direction: FillDirection = .right) -> PackResult {
+        place(pieces, into: [], width: width, height: height, spacing: spacing, rotate: rotate, fill: direction)
     }
 
     /// Adds pieces to existing batches, keeping what is already placed where it is:
     /// each batch is filled in order, then new batches are created for the rest.
     public static func place(_ pieces: [Piece], into existing: [Batch],
-                             width: Double, height: Double, spacing: Double) -> PackResult {
+                             width: Double, height: Double, spacing: Double,
+                             rotate: Bool = false, fill direction: FillDirection = .right) -> PackResult {
         // Stable sort keeps input order for equal areas, so results are deterministic.
         var remaining = pieces.enumerated()
             .sorted { $0.element.box.area != $1.element.box.area
@@ -45,18 +58,23 @@ public enum Packer {
                 : $0.offset < $1.offset }
             .map(\.element)
 
-        let unplaced = remaining.filter { $0.box.width + spacing > width || $0.box.height + spacing > height }
+        let unplaced = remaining.filter { p in
+            let w = p.box.width + spacing, h = p.box.height + spacing
+            return (w > width || h > height) && (!rotate || h > width || w > height)
+        }
         let unplacedIDs = Set(unplaced.map(\.id))
         remaining.removeAll { unplacedIDs.contains($0.id) }
 
         var batches = existing
         for i in batches.indices where !remaining.isEmpty {
-            let (added, leftover) = fill(remaining, occupied: batches[i], width: width, height: height, spacing: spacing)
+            let (added, leftover) = fill(remaining, occupied: batches[i], width: width, height: height,
+                                       spacing: spacing, rotate: rotate, direction: direction)
             batches[i] += added
             remaining = leftover
         }
         while !remaining.isEmpty {
-            let (added, leftover) = fill(remaining, occupied: [], width: width, height: height, spacing: spacing)
+            let (added, leftover) = fill(remaining, occupied: [], width: width, height: height,
+                                       spacing: spacing, rotate: rotate, direction: direction)
             batches.append(added)
             remaining = leftover
         }
@@ -65,7 +83,8 @@ public enum Packer {
 
     /// Places as many pieces as possible into one working area that already holds `occupied`.
     static func fill(_ pieces: [Piece], occupied: Batch,
-                     width: Double, height: Double, spacing: Double) -> (Batch, [Piece]) {
+                     width: Double, height: Double, spacing: Double, rotate: Bool,
+                     direction: FillDirection) -> (Batch, [Piece]) {
         var free = [Rect(x: 0, y: 0, w: width, h: height)]
         for p in occupied {
             let b = p.placedBox
@@ -74,16 +93,23 @@ public enum Packer {
 
         var batch: Batch = []
         var leftover: [Piece] = []
-        for p in pieces {
-            let pw = p.box.width + spacing
-            let ph = p.box.height + spacing
-            guard let idx = bestFit(free, pw, ph) else {
-                leftover.append(p)
+        for original in pieces {
+            let turned = rotate && original.box.width != original.box.height
+                ? [original, original.rotated(by: .ccw90)] : [original]
+            var best: (piece: Piece, index: Int, score: Score)?
+            for p in turned {
+                if let fit = bestFit(free, p.box.width + spacing, p.box.height + spacing, direction),
+                   best.map({ fit.score < $0.score }) ?? true {
+                    best = (p, fit.index, fit.score)
+                }
+            }
+            guard let (p, idx, _) = best else {
+                leftover.append(original)
                 continue
             }
             let f = free[idx]
             batch.append(Placement(piece: p, offset: Point(x: f.x - p.box.minX, y: f.y - p.box.minY)))
-            free = cut(free, by: Rect(x: f.x, y: f.y, w: pw, h: ph))
+            free = cut(free, by: Rect(x: f.x, y: f.y, w: p.box.width + spacing, h: p.box.height + spacing))
         }
         return (batch, leftover)
     }
@@ -132,15 +158,22 @@ public enum Packer {
             outer.y + outer.h >= inner.y + inner.h
     }
 
-    /// The free rectangle with the smallest leftover short side, or nil if none fits.
-    static func bestFit(_ free: [Rect], _ pw: Double, _ ph: Double) -> Int? {
-        var best: Int?
-        var bestScore = Double.infinity
+    /// Lower is better: compared as a tuple, the far edge across the fill
+    /// direction, then the position along it, then the leftover short side.
+    typealias Score = (Double, Double, Double)
+
+    /// The free rectangle whose bottom-left corner places a pw × ph piece best
+    /// for `direction` (bottom-left rule), or nil if none fits.
+    static func bestFit(_ free: [Rect], _ pw: Double, _ ph: Double,
+                        _ direction: FillDirection) -> (index: Int, score: Score)? {
+        var best: (index: Int, score: Score)?
         for (i, f) in free.enumerated() where pw <= f.w && ph <= f.h {
-            let score = min(f.w - pw, f.h - ph)
-            if score < bestScore {
-                bestScore = score
-                best = i
+            let shortSide = min(f.w - pw, f.h - ph)
+            let score: Score = direction == .right
+                ? (f.y + ph, f.x, shortSide)
+                : (f.x + pw, f.y, shortSide)
+            if best.map({ score < $0.score }) ?? true {
+                best = (i, score)
             }
         }
         return best

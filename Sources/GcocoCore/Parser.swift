@@ -1,27 +1,40 @@
 import Foundation
 
 /// A G-code program loaded from one file: its source lines plus the geometry
-/// derived from them.
+/// derived from them, possibly rotated.
 public struct Piece: Identifiable, Sendable {
     public let id: UUID
     /// Display name, normally the file's base name.
     public var name: String
+    /// Source lines as read; rotation is applied when the combined file is written.
     public let lines: [String]
+    /// How the program is rotated about its origin. `box` and `segments` already include it.
+    public let rotation: Rotation
     public let box: BBox
-    /// Toolpath in the program's own coordinates, for previews.
+    /// Toolpath in the (rotated) program's own coordinates, for previews.
     public let segments: [Segment]
 
-    public init(id: UUID = UUID(), name: String, lines: [String], box: BBox, segments: [Segment]) {
+    public init(id: UUID = UUID(), name: String, lines: [String], rotation: Rotation = .none,
+                box: BBox, segments: [Segment]) {
         self.id = id
         self.name = name
         self.lines = lines
+        self.rotation = rotation
         self.box = box
         self.segments = segments
     }
 
     /// A copy of this piece with a new identity, for cutting the same part more than once.
     public func duplicate() -> Piece {
-        Piece(name: name, lines: lines, box: box, segments: segments)
+        Piece(name: name, lines: lines, rotation: rotation, box: box, segments: segments)
+    }
+
+    /// The same piece (same identity) turned a further `step` counter-clockwise.
+    public func rotated(by step: Rotation) -> Piece {
+        guard step != .none else { return self }
+        return Piece(id: id, name: name, lines: lines, rotation: rotation.adding(step),
+                     box: step.apply(box),
+                     segments: segments.map { Segment(from: step.apply($0.from), to: step.apply($0.to), travel: $0.travel) })
     }
 }
 
@@ -44,7 +57,10 @@ public enum Parser {
         let lines = Lexer.lines(of: text)
         var x = 0.0, y = 0.0
         var absolute = true // G90 is the default
-        var rapid = true    // motion mode for modal moves, used only for previews
+        /// Current motion mode (G0–G3); lines that start with an axis word continue it.
+        var mode = "G0"
+        /// Tool height, unknown until the program sets it.
+        var z: Double?
         var box: BBox?
         var segments: [Segment] = []
 
@@ -60,32 +76,88 @@ public enum Parser {
             box = b
         }
 
-        /// Reads the X/Y target and I/J arc-centre offsets from words.
-        func target(_ words: ArraySlice<String>) -> (x: Double, y: Double, i: Double, j: Double, hasXY: Bool) {
-            var nx = x, ny = y, i = 0.0, j = 0.0, hasXY = false
+        struct Target {
+            var x, y: Double
+            var z: Double?
+            var i = 0.0, j = 0.0
+            var hasXY = false, hasIJ = false
+        }
+
+        /// Reads the X/Y/Z target and I/J arc-centre offsets from words.
+        func target(_ words: ArraySlice<String>) -> Target {
+            var t = Target(x: x, y: y, z: z)
             for w in words {
                 guard let p = Lexer.param(w) else { continue }
                 switch p.letter {
-                case "X": nx = absolute ? p.value : x + p.value; hasXY = true
-                case "Y": ny = absolute ? p.value : y + p.value; hasXY = true
-                case "I": i = p.value
-                case "J": j = p.value
+                case "X": t.x = absolute ? p.value : x + p.value; t.hasXY = true
+                case "Y": t.y = absolute ? p.value : y + p.value; t.hasXY = true
+                case "Z": t.z = absolute ? p.value : (z ?? 0) + p.value
+                case "I": t.i = p.value; t.hasIJ = true
+                case "J": t.j = p.value; t.hasIJ = true
                 default: break
                 }
             }
-            return (nx, ny, i, j, hasXY)
+            return t
         }
 
-        func linearMove(_ words: ArraySlice<String>) {
-            let t = target(words)
+        /// Rapids are travel; so are feed moves that stay above the stock (Z > 0
+        /// at both ends), which is how some CAM tools (e.g. Fusion for Personal
+        /// Use) write travel moves.
+        func isTravel(_ t: Target) -> Bool {
+            if mode == "G0" { return true }
+            guard let from = z, let to = t.z else { return false }
+            return from > 0 && to > 0
+        }
+
+        func linearMove(_ t: Target) {
             if t.hasXY {
                 if t.x != x || t.y != y {
-                    segments.append(Segment(from: Point(x: x, y: y), to: Point(x: t.x, y: t.y), rapid: rapid))
+                    segments.append(Segment(from: Point(x: x, y: y), to: Point(x: t.x, y: t.y), travel: isTravel(t)))
                 }
                 x = t.x
                 y = t.y
                 visit(x, y)
             }
+            z = t.z
+        }
+
+        func arcMove(_ t: Target, clockwise: Bool) {
+            // A line with neither XY nor IJ in arc mode (e.g. "Z-2") only changes height.
+            guard t.hasXY || t.hasIJ else {
+                z = t.z
+                return
+            }
+            let travel = isTravel(t)
+            let cx = x + t.i, cy = y + t.j
+            let r = hypot(x - cx, y - cy)
+            let start = atan2(y - cy, x - cx)
+            let end = atan2(t.y - cy, t.x - cx)
+            var sweep = end - start
+            if clockwise {
+                if sweep >= 0 { sweep -= 2 * .pi }
+            } else if sweep <= 0 {
+                sweep += 2 * .pi
+            }
+            // Same start and end point is a full circle.
+            if t.x == x && t.y == y { sweep = clockwise ? -2 * .pi : 2 * .pi }
+            let steps = 36
+            var prev = Point(x: x, y: y)
+            for k in 0...steps {
+                let a = start + sweep * Double(k) / Double(steps)
+                let p = Point(x: cx + r * cos(a), y: cy + r * sin(a))
+                visit(p.x, p.y)
+                if k > 0 { segments.append(Segment(from: prev, to: p, travel: travel)) }
+                prev = p
+            }
+            let endPoint = Point(x: t.x, y: t.y)
+            // The last sample equals the end point up to rounding; only close a real gap.
+            if hypot(prev.x - endPoint.x, prev.y - endPoint.y) > 1e-9 {
+                segments.append(Segment(from: prev, to: endPoint, travel: travel))
+            }
+            x = t.x
+            y = t.y
+            z = t.z
+            visit(x, y)
         }
 
         for raw in lines {
@@ -102,40 +174,19 @@ public enum Parser {
                 if w == "G90" { absolute = true } else if w == "G91" { absolute = false }
             }
 
-            if Lexer.linearMoves.contains(cmd) {
-                rapid = cmd == "G0" || cmd == "G00"
-                linearMove(words.dropFirst())
-            } else if Lexer.arcMoves.contains(cmd) {
-                // Modal arc continuations are not handled (rare in practice).
-                let clockwise = cmd == "G2" || cmd == "G02"
-                let t = target(words.dropFirst())
-                let cx = x + t.i, cy = y + t.j
-                let r = hypot(x - cx, y - cy)
-                let start = atan2(y - cy, x - cx)
-                let end = atan2(t.y - cy, t.x - cx)
-                var sweep = end - start
-                if clockwise {
-                    if sweep > 0 { sweep -= 2 * .pi }
-                } else if sweep < 0 {
-                    sweep += 2 * .pi
-                }
-                let steps = 36
-                var prev = Point(x: x, y: y)
-                for k in 0...steps {
-                    let a = start + sweep * Double(k) / Double(steps)
-                    let p = Point(x: cx + r * cos(a), y: cy + r * sin(a))
-                    visit(p.x, p.y)
-                    if k > 0 { segments.append(Segment(from: prev, to: p, rapid: false)) }
-                    prev = p
-                }
-                let endPoint = Point(x: t.x, y: t.y)
-                if prev != endPoint { segments.append(Segment(from: prev, to: endPoint, rapid: false)) }
-                x = t.x
-                y = t.y
-                visit(x, y)
-                rapid = false
+            let params: ArraySlice<String>
+            if Lexer.linearMoves.contains(cmd) || Lexer.arcMoves.contains(cmd) {
+                mode = ["G00": "G0", "G01": "G1", "G02": "G2", "G03": "G3"][cmd] ?? cmd
+                params = words.dropFirst()
             } else if Lexer.isCoordAxis(cmd) {
-                linearMove(words[...])
+                params = words[...]
+            } else {
+                continue
+            }
+
+            switch mode {
+            case "G2", "G3": arcMove(target(params), clockwise: mode == "G2")
+            default: linearMove(target(params))
             }
         }
 

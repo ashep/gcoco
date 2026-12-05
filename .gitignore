@@ -2,3 +2,4 @@ docs/
 tmp/
 .build/
 build/
+.DS_Store

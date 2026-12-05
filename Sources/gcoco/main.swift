@@ -9,6 +9,11 @@ let usage = """
       --safe-z N       Safe Z height for rapid moves between pieces (default 5)
       --spacing N      Minimum spacing between pieces in mm (default 1)
       --output-dir D   Directory for output files (default .)
+      --rotate         Allow turning pieces 90° when that packs better
+      --fill D         Fill the working area "right" (rows along X, default)
+                       or "up" (columns along Y) first
+      --rapid-above N  Write G1 moves at or above Z=N as G0 (speeds up CAM
+                       output with slowed-down travel, e.g. Fusion for Personal Use)
     """
 
 func fail(_ message: String, showUsage: Bool = false) -> Never {
@@ -21,6 +26,9 @@ func fail(_ message: String, showUsage: Bool = false) -> Never {
 // stops at the first non-flag argument or "--".
 var numbers: [String: Double] = ["width": 0, "height": 0, "safe-z": 5, "spacing": 1]
 var outDir = "."
+var rotate = false
+var rapidAbove: Double?
+var fill = FillDirection.right
 var files: [String] = []
 
 var args = Array(CommandLine.arguments.dropFirst())[...]
@@ -37,7 +45,15 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
         value = String(name[name.index(after: eq)...])
         name = String(name[..<eq])
     }
-    guard name == "output-dir" || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
+    if name == "rotate" {
+        switch value {
+        case nil, "true", "1": rotate = true
+        case "false", "0": rotate = false
+        default: fail("invalid value \"\(value!)\" for flag -rotate", showUsage: true)
+        }
+        continue
+    }
+    guard ["output-dir", "rapid-above", "fill"].contains(name) || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
     if value == nil {
         guard let next = args.first else { fail("flag needs an argument: -\(name)", showUsage: true) }
         value = next
@@ -45,6 +61,12 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
     }
     if name == "output-dir" {
         outDir = value!
+    } else if name == "fill" {
+        guard let d = FillDirection(rawValue: value!) else { fail("invalid value \"\(value!)\" for flag -fill (right or up)", showUsage: true) }
+        fill = d
+    } else if name == "rapid-above" {
+        guard let v = Double(value!) else { fail("invalid value \"\(value!)\" for flag -rapid-above", showUsage: true) }
+        rapidAbove = v
     } else {
         guard let v = Double(value!) else { fail("invalid value \"\(value!)\" for flag -\(name)", showUsage: true) }
         numbers[name] = v
@@ -73,7 +95,7 @@ for file in files {
     }
 }
 
-let result = Packer.pack(pieces, width: width, height: height, spacing: spacing)
+let result = Packer.pack(pieces, width: width, height: height, spacing: spacing, rotate: rotate, fill: fill)
 if !result.unplaced.isEmpty {
     let names = result.unplaced.map { "\($0.name) (\(String(format: "%.2f × %.2f", $0.box.width, $0.box.height)) mm)" }
     fail("piece(s) larger than the working area: \(names.joined(separator: ", "))")
@@ -83,7 +105,8 @@ print("Packing \(pieces.count) piece(s) into \(result.batches.count) batch(es)..
 for (i, batch) in result.batches.enumerated() {
     print("  Batch \(i + 1): \(batch.count) piece(s)")
     for p in batch {
-        print("    \(p.piece.name) -> X=\(String(format: "%.2f", p.offset.x)) Y=\(String(format: "%.2f", p.offset.y))")
+        let turn = p.piece.rotation == .none ? "" : " rotated \(p.piece.rotation.degrees)°"
+        print("    \(p.piece.name) -> X=\(String(format: "%.2f", p.offset.x)) Y=\(String(format: "%.2f", p.offset.y))\(turn)")
     }
 }
 
@@ -96,7 +119,7 @@ let batches = result.batches.map { batch in
     }
 }
 do {
-    try Combiner.write(batches, safeZ: safeZ, to: URL(fileURLWithPath: outDir))
+    try Combiner.write(batches, safeZ: safeZ, rapidAbove: rapidAbove, to: URL(fileURLWithPath: outDir))
 } catch {
     fail("write: \(error.localizedDescription)")
 }

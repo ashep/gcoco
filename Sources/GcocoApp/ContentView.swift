@@ -18,9 +18,13 @@ struct ContentView: View {
                 Button { addFiles() } label: { Label("Add Files…", systemImage: "plus") }
                     .keyboardShortcut("o")
                     .help("Add G-code files (⌘O)")
+                Button {
+                    if let id = project.selection { project.rotate(id) }
+                } label: { Label("Rotate", systemImage: "rotate.left") }
+                    .help("Turn the selected piece 90° counter-clockwise (⌥⌘R; ⌘R turns it clockwise)")
+                    .disabled(project.selection == nil)
                 Button { project.autoArrange() } label: { Label("Auto Arrange", systemImage: "square.grid.3x3") }
-                    .keyboardShortcut("r")
-                    .help("Re-pack every piece automatically (⌘R)")
+                    .help("Re-pack every piece automatically (⇧⌘R)")
                     .disabled(project.isEmpty)
                 Button { export() } label: { Label("Export…", systemImage: "square.and.arrow.up") }
                     .keyboardShortcut("e")
@@ -28,7 +32,7 @@ struct ContentView: View {
                     .disabled(project.isEmpty)
             }
         }
-        .navigationTitle("gcoco")
+        .navigationTitle("GcoCo")
         .navigationSubtitle(subtitle)
         .dropDestination(for: URL.self) { urls, _ in
             Task { await add(urls) }
@@ -37,9 +41,11 @@ struct ContentView: View {
     }
 
     private var subtitle: String {
-        if project.isEmpty { return "" }
+        let edited = project.hasUnsavedChanges ? "Edited" : ""
+        if project.isEmpty { return edited }
         let sheets = project.sheets.count
-        return "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
+        let count = "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
+        return edited.isEmpty ? count : "\(count) — \(edited)"
     }
 
     @ViewBuilder private var detail: some View {
@@ -151,10 +157,13 @@ struct Sidebar: View {
 
     var body: some View {
         List(selection: Binding(get: { project.selection }, set: { project.select($0) })) {
-            ForEach(project.sheets.indices, id: \.self) { s in
+            // Iterate over the sheets' contents, not their indices: when a sheet
+            // empties and is removed, SwiftUI may still evaluate the old rows once,
+            // and indexing `project.sheets` from them then crashes.
+            ForEach(Array(project.sheets.enumerated()), id: \.offset) { s, items in
                 let issues = project.issues(onSheet: s)
                 Section("Sheet \(s + 1)") {
-                    ForEach(project.sheets[s]) { item in
+                    ForEach(items) { item in
                         PieceRow(project: project, id: item.id, issues: issues[item.id] ?? [])
                             .tag(item.id)
                             .contextMenu { menu(for: item.id, sheet: s) }
@@ -171,6 +180,9 @@ struct Sidebar: View {
     }
 
     @ViewBuilder private func menu(for id: UUID, sheet: Int) -> some View {
+        Button("Rotate 90° Left") { project.rotate(id) }
+        Button("Rotate 90° Right") { project.rotate(id, clockwise: true) }
+        Divider()
         Button("Duplicate") { project.duplicate(id) }
         Menu("Move to Sheet") {
             ForEach(project.sheets.indices, id: \.self) { s in
@@ -197,7 +209,8 @@ struct PieceRow: View {
                     .frame(width: 9, height: 9)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(piece.name).lineLimit(1).truncationMode(.middle)
-                    Text("\(format(piece.box.width)) × \(format(piece.box.height)) mm")
+                    Text("\(format(piece.box.width)) × \(format(piece.box.height)) mm"
+                         + (piece.rotation == .none ? "" : " · ↺\(piece.rotation.degrees)°"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -226,9 +239,45 @@ struct SettingsPanel: View {
                 field("Height", $project.height)
                 field("Spacing", $project.spacing)
                 field("Safe Z", $project.safeZ)
+                GridRow {
+                    Text("Snap").foregroundStyle(.secondary)
+                    Picker("Snap", selection: $project.snap) {
+                        ForEach(Project.snapChoices, id: \.self) { v in
+                            Text(v == 0 ? "Off" : "\(format(v)) mm").tag(v)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .gridCellColumns(2)
+                    .help("Dragged pieces snap their corner to this grid. Hold ⌥ while dragging to move freely.")
+                }
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 12)
+            HStack(spacing: 6) {
+                Toggle("Rapid travel above Z", isOn: $project.rapidTravel)
+                NumberField(value: $project.rapidHeight, fractionDigits: 2)
+                    .frame(width: 44)
+                    .disabled(!project.rapidTravel)
+                Text("mm").foregroundStyle(.secondary)
+            }
+            .help("On export, slow G1 travel that stays at or above this height is written as fast G0. Fusion for Personal Use slows travel down to the cutting feed rate. Raise it if clamps stick up above the stock.")
+            .padding(.horizontal, 12)
+            HStack(spacing: 6) {
+                Text("Fill sheets").foregroundStyle(.secondary)
+                Picker("Fill sheets", selection: $project.fillDirection) {
+                    Label("Right", systemImage: "arrow.right").tag(FillDirection.right)
+                    Label("Up", systemImage: "arrow.up").tag(FillDirection.up)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .help("Right: Auto Arrange and new files fill rows from the bottom left, leaving spare stock along the top. Up: they fill columns, leaving spare stock on the right.")
+            .padding(.horizontal, 12)
+            Toggle("Rotate pieces when arranging", isOn: $project.allowRotation)
+                .help("Auto Arrange and newly added files may turn pieces 90° to fit more on a sheet")
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
         }
         .background(.bar)
     }
@@ -236,9 +285,7 @@ struct SettingsPanel: View {
     private func field(_ title: String, _ value: Binding<Double>) -> some View {
         GridRow {
             Text(title).foregroundStyle(.secondary)
-            TextField(title, value: value, format: .number.precision(.fractionLength(0...3)))
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
+            NumberField(value: value)
                 .frame(width: 80)
             Text("mm").foregroundStyle(.secondary)
         }
@@ -257,8 +304,11 @@ struct StatusBar: View {
                 coordinate("X", item.offset.x + piece.box.minX) { project.setCorner(id, Point(x: $0, y: item.offset.y + piece.box.minY)) }
                 coordinate("Y", item.offset.y + piece.box.minY) { project.setCorner(id, Point(x: item.offset.x + piece.box.minX, y: $0)) }
                 Text("mm").foregroundStyle(.secondary)
+                if piece.rotation != .none {
+                    Text("↺ \(piece.rotation.degrees)°").foregroundStyle(.secondary)
+                }
             } else {
-                Text("Drag pieces to move them; arrow keys nudge by 1 mm, Shift+arrow by 10 mm.")
+                Text("Drag pieces to move them (⌥: no snap); arrows nudge (Shift: 10 mm); ⌘R rotates, ⌘D duplicates, ⌫ removes.")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -270,16 +320,17 @@ struct StatusBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        // Fixed height: the coordinate fields are taller than a line of text,
+        // and the canvas would shrink whenever a piece is selected.
+        .frame(height: 34)
     }
 
     private func coordinate(_ axis: String, _ value: Double, set: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 4) {
             Text(axis).foregroundStyle(.secondary)
-            TextField(axis, value: Binding(get: { value }, set: set), format: .number.precision(.fractionLength(0...2)))
-                .labelsHidden()
+            NumberField(value: Binding(get: { value }, set: set), fractionDigits: 2, allowsNegative: true, alignment: .left)
                 .frame(width: 70)
-                .monospacedDigit()
         }
     }
 }
+
