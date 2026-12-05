@@ -18,19 +18,33 @@ Each input file is assumed to have its own origin at (0, 0, 0). gcoco:
 
 Between pieces the tool lifts to a safe Z height, rapids to the next piece's position, then continues.
 
+## macOS app
+
+gcoco ships as a macOS app (macOS 14 or later) as well as a command-line tool:
+
+- Drop G-code files onto the window (or the Dock icon, or use **Add Files…**). Pieces are placed into free space
+  automatically and drawn with their toolpaths: cuts solid, rapids faint.
+- Drag pieces with the mouse, nudge them with the arrow keys (1 mm, Shift for 10 mm), or type the X/Y of the
+  selected piece's corner in the status bar.
+- Pieces outside the work area or closer to each other than the spacing are marked in red.
+- **Auto Arrange** re-packs everything; the context menu in the sidebar duplicates a piece, moves it to another
+  sheet or removes it.
+- **Export…** writes one `combined_N.gcode` per sheet into the folder you choose.
+
+Work area, spacing and safe Z are set in the sidebar and remembered between launches.
+
 ## Installation
 
-```bash
-go install github.com/ashep/gcoco@latest
-```
-
-Or build from source:
+Building needs only the Xcode Command Line Tools (`xcode-select --install`), not the full Xcode.
 
 ```bash
 git clone https://github.com/ashep/gcoco
 cd gcoco
-go build -o gcoco .
+./scripts/build-app.sh                # builds build/gcoco.app
+swift build -c release --product gcoco  # builds the command-line tool
 ```
+
+The app is ad-hoc signed for the Mac it was built on. Copy `build/gcoco.app` to `/Applications` to install it.
 
 ## Usage
 
@@ -66,7 +80,8 @@ Packing 4 piece(s) into 1 batch(es)...
 Done. Output written to ./out/
 ```
 
-Output files are named `combined_1.gcode`, `combined_2.gcode`, etc. — one per batch.
+Output files are named `combined_1.gcode`, `combined_2.gcode`, etc. — one per batch. A piece larger than the working
+area (plus spacing) is reported as an error.
 
 ## Output file format
 
