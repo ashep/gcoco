@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var project: Project
+    let exporter: Exporter
     @State private var dropTargeted = false
 
     var body: some View {
@@ -26,10 +27,21 @@ struct ContentView: View {
                 Button { project.autoArrange() } label: { Label("Auto Arrange", systemImage: "square.grid.3x3") }
                     .help("Re-pack every piece automatically (⇧⌘R)")
                     .disabled(project.isEmpty)
-                Button { export() } label: { Label("Export…", systemImage: "square.and.arrow.up") }
-                    .keyboardShortcut("e")
-                    .help("Write one combined G-code file per sheet (⌘E)")
-                    .disabled(project.isEmpty)
+                Menu {
+                    Button("Export All Sheets…") { exporter.exportAll() }
+                    Button("Export Current Sheet…") { exporter.exportCurrentSheet() }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .help("Write combined G-code files (⌘E all sheets, ⌥⌘E the current one)")
+                .disabled(!exporter.canExport)
+                Button { exporter.sendCurrentSheet() } label: {
+                    Label("Send to CNCjs", systemImage: exporter.isSending ? "arrow.up.circle.dotted" : "externaldrive.badge.wifi")
+                }
+                .help(exporter.cncjs.isConfigured
+                      ? "Load the current sheet into CNCjs"
+                      : "Send the current sheet to CNCjs. Set it up first in Settings (⌘,).")
+                .disabled(!exporter.canSend)
             }
         }
         .navigationTitle("GcoCo")
@@ -107,45 +119,6 @@ struct ContentView: View {
             alert.messageText = errors.count == 1 ? "A file could not be loaded" : "\(errors.count) files could not be loaded"
             alert.informativeText = errors.joined(separator: "\n")
             alert.runModal()
-        }
-    }
-
-    private func export() {
-        let problems = project.problemCount
-        if problems > 0 {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "\(problems) piece\(problems == 1 ? " is" : "s are") outside the work area or too close to another piece"
-            alert.informativeText = "They are marked in red. Cutting this layout may damage the parts or the machine."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Export Anyway")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
-
-        let panel = NSOpenPanel()
-        panel.title = "Export Combined G-code"
-        panel.message = "Choose a folder. One file is written per sheet: combined_1.gcode, combined_2.gcode, …"
-        panel.prompt = "Export"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let dir = panel.url else { return }
-
-        let existing = project.existingOutputs(in: dir)
-        if !existing.isEmpty {
-            let alert = NSAlert()
-            alert.messageText = "Replace existing files?"
-            alert.informativeText = existing.joined(separator: ", ") + " already exist in this folder."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Replace")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
-
-        do {
-            let urls = try project.export(to: dir)
-            NSWorkspace.shared.activateFileViewerSelecting(urls)
-        } catch {
-            NSAlert(error: error).runModal()
         }
     }
 }

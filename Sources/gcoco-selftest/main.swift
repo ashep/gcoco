@@ -483,5 +483,184 @@ test("LayoutCheck/Issues") {
     check(ok.allSatisfy(\.isEmpty), "gap equal to spacing flagged: \(ok)")
 }
 
+// MARK: - CNCjs
+
+/// Answers requests in place of a CNCjs server and records them.
+final class FakeCNCjs: URLProtocol {
+    nonisolated(unsafe) static var handler: (URLRequest) -> (Int, String) = { _ in (404, "") }
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        var r = request
+        // URLSession hands the body over as a stream.
+        if r.httpBody == nil, let stream = r.httpBodyStream {
+            stream.open()
+            var data = Data()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buf, maxLength: buf.count)
+                if n <= 0 { break }
+                data.append(buf, count: n)
+            }
+            stream.close()
+            r.httpBody = data
+        }
+        Self.requests.append(r)
+        let (status, body) = Self.handler(r)
+        let response = HTTPURLResponse(url: r.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+
+    static func client(_ handler: @escaping (URLRequest) -> (Int, String)) throws -> CNCjsClient {
+        self.handler = handler
+        requests = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeCNCjs.self]
+        return try CNCjsClient(address: "cnc.local", session: URLSession(configuration: config))
+    }
+}
+
+/// Runs async code from the synchronous test runner.
+@discardableResult
+func wait<T>(_ body: @escaping @Sendable () async throws -> T) throws -> T {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var result: Result<T, Error>?
+    Task {
+        do { result = .success(try await body()) } catch { result = .failure(error) }
+        done.signal()
+    }
+    done.wait()
+    return try result!.get()
+}
+
+func json(_ r: URLRequest) -> [String: String] {
+    (try? JSONSerialization.jsonObject(with: r.httpBody ?? Data()) as? [String: String]) ?? [:]
+}
+
+test("CNCjs/Address") {
+    let cases: [(String, String?)] = [
+        ("192.168.1.10", "http://192.168.1.10:8000"),
+        (" cnc.local:8080 ", "http://cnc.local:8080"),
+        ("https://cnc.example.com", "https://cnc.example.com"),
+        ("http://pi:8000/cncjs/", "http://pi:8000/cncjs/"),
+        ("", nil),
+        ("ftp://cnc", nil),
+    ]
+    for (input, expected) in cases {
+        check(CNCjsClient.baseURL(from: input)?.absoluteString == expected,
+              "\(input) → \(String(describing: CNCjsClient.baseURL(from: input)))")
+    }
+}
+
+test("CNCjs/UploadSignsInThenLoads") {
+    let client = try FakeCNCjs.client { r in
+        switch r.url!.path {
+        case "/api/signin": return (200, #"{"enabled":false,"token":"T0K","name":""}"#)
+        case "/api/controllers": return (200, #"[{"port":"/dev/ttyUSB0","workflow":{"state":"idle"}}]"#)
+        case "/api/gcode": return (200, #"{"name":"combined_1.gcode"}"#)
+        default: return (404, "")
+        }
+    }
+    try wait { try await client.upload(gcode: "G0 X1\n", name: "combined_1.gcode", port: "/dev/ttyUSB0", user: "", password: "") }
+    let reqs = FakeCNCjs.requests
+    check(reqs.map { $0.url!.path } == ["/api/signin", "/api/controllers", "/api/gcode"], "urls \(reqs.map(\.url))")
+    check(reqs.map(\.httpMethod) == ["POST", "GET", "POST"], "methods")
+    check(reqs[0].value(forHTTPHeaderField: "Authorization") == nil, "signin sent a token")
+    check(reqs[1].value(forHTTPHeaderField: "Authorization") == "Bearer T0K", "token not sent")
+    check(reqs[2].value(forHTTPHeaderField: "Authorization") == "Bearer T0K", "token not sent")
+    check(json(reqs[2]) == ["port": "/dev/ttyUSB0", "name": "combined_1.gcode", "gcode": "G0 X1\n"], "body \(json(reqs[1]))")
+}
+
+test("CNCjs/EmptyPortUsesOnlyMachine") {
+    func run(_ controllers: String) throws -> Result<String, CNCjsError> {
+        let client = try FakeCNCjs.client { r in
+            switch r.url!.path {
+            case "/api/signin": return (200, #"{"token":"t"}"#)
+            case "/api/controllers": return (200, controllers)
+            default: return (200, "{}")
+            }
+        }
+        do {
+            return .success(try wait { try await client.upload(gcode: "G0", name: "a", port: "", user: "", password: "") })
+        } catch let e as CNCjsError { return .failure(e) }
+    }
+    let one = try run(#"[{"port":"/dev/ttyUSB0","workflow":{"state":"idle"}}]"#)
+    check(one == .success("/dev/ttyUSB0"), "\(one)")
+    check(FakeCNCjs.requests.last.map(json) == ["port": "/dev/ttyUSB0", "name": "a", "gcode": "G0"], "loaded into the wrong port")
+    let none = try run("[]")
+    check(none == .failure(.noMachineConnected), "\(none)")
+    let two = try run(#"[{"port":"/dev/ttyUSB0"},{"port":"/dev/ttyACM0"}]"#)
+    check(two == .failure(.severalMachines(open: ["/dev/ttyUSB0", "/dev/ttyACM0"])), "\(two)")
+    check(!FakeCNCjs.requests.contains { $0.url!.path == "/api/gcode" }, "loaded with several machines")
+}
+
+test("CNCjs/Controllers") {
+    let client = try FakeCNCjs.client { _ in
+        (200, #"[{"port":"/dev/ttyUSB0","baudrate":115200,"ready":true,"controller":{"type":"Grbl","settings":{},"state":{}},"workflow":{"state":"running"}},{"ready":false}]"#)
+    }
+    let list = try wait { try await client.controllers(token: "t") }
+    check(list == [CNCjsController(port: "/dev/ttyUSB0", type: "Grbl", workflow: "running")], "\(list)")
+    check(list.first?.isBusy == true, "running is busy")
+    check(CNCjsController(port: "a", workflow: "idle").isBusy == false, "idle is not busy")
+    check(FakeCNCjs.requests.first?.httpMethod == "GET", "method")
+}
+
+test("CNCjs/Errors") {
+    func failure(_ handler: @escaping (URLRequest) -> (Int, String)) throws -> CNCjsError? {
+        let client = try FakeCNCjs.client(handler)
+        do {
+            try wait { try await client.upload(gcode: "G0", name: "a", port: "/dev/ttyACM0", user: "u", password: "p") }
+            return nil
+        } catch let e as CNCjsError { return e }
+    }
+    let denied = try failure { _ in (401, #"{"msg":"Authentication failed"}"#) }
+    check(denied == .authenticationFailed, "401: \(String(describing: denied))")
+    let forbidden = try failure { _ in (403, "Forbidden Access") }
+    check(forbidden == .forbidden, "403: \(String(describing: forbidden))")
+    let notOpen = try failure { r in
+        switch r.url!.path {
+        case "/api/signin": return (200, #"{"token":"t"}"#)
+        case "/api/gcode": return (400, #"{"msg":"Controller not found"}"#)
+        default: return (200, #"[{"port":"/dev/ttyUSB0","controller":{"type":"Grbl"}}]"#)
+        }
+    }
+    check(notOpen == .portNotOpen(port: "/dev/ttyACM0", open: ["/dev/ttyUSB0"]), "\(String(describing: notOpen))")
+    for (state, paused) in [("running", false), ("paused", true)] {
+        let busy = try failure { r in
+            switch r.url!.path {
+            case "/api/signin": return (200, #"{"token":"t"}"#)
+            case "/api/controllers": return (200, #"[{"port":"/dev/ttyACM0","workflow":{"state":"\#(state)"}}]"#)
+            default: return (200, "{}")
+            }
+        }
+        check(busy == .jobInProgress(port: "/dev/ttyACM0", paused: paused), "\(state): \(String(describing: busy))")
+        check(!FakeCNCjs.requests.contains { $0.url!.path == "/api/gcode" }, "\(state): program sent anyway")
+    }
+    let server = try failure { r in
+        switch r.url!.path {
+        case "/api/signin": return (200, #"{"token":"t"}"#)
+        case "/api/controllers": return (200, #"[{"port":"/dev/ttyACM0","workflow":{"state":"idle"}}]"#)
+        default: return (500, #"{"msg":"Failed to load G-code: boom"}"#)
+        }
+    }
+    check(server == .server(status: 500, message: "Failed to load G-code: boom"), "\(String(describing: server))")
+    let client = try CNCjsClient(address: "127.0.0.1:1")
+    do {
+        _ = try wait { try await client.signIn(user: "", password: "") }
+        check(false, "expected unreachable")
+    } catch let e as CNCjsError {
+        if case .unreachable(let r) = e { check(r.contains("Nothing answers at 127.0.0.1:1"), r) } else { check(false, "\(e)") }
+    }
+    let lan = try CNCjsClient(address: "opiz.local")
+    let offline = lan.reason(for: URLError(.notConnectedToInternet))
+    check(offline.contains("opiz.local:8000") && offline.contains("Local Network") && !offline.contains("Internet"), offline)
+    check(lan.reason(for: URLError(.cannotFindHost)).contains("no computer named opiz.local"), "cannotFindHost")
+}
+
 print(failures == 0 ? "\nPASS (\(ran) tests)" : "\nFAILED: \(failures) failure(s) in \(ran) tests")
 exit(failures == 0 ? 0 : 1)

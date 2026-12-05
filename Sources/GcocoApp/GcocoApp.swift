@@ -8,7 +8,7 @@ struct GcocoApp: App {
 
     var body: some Scene {
         Window("GcoCo", id: "main") {
-            ContentView(project: project)
+            ContentView(project: project, exporter: delegate.exporter)
                 .frame(minWidth: 820, minHeight: 520)
         }
         .commands {
@@ -31,6 +31,15 @@ struct GcocoApp: App {
             CommandGroup(after: .newItem) {
                 Button("Save Layout") { delegate.saveLayout() }
                     .keyboardShortcut("s")
+                Divider()
+                Button("Export All Sheets…") { delegate.exporter.exportAll() }
+                    .keyboardShortcut("e")
+                    .disabled(!delegate.exporter.canExport)
+                Button("Export Current Sheet…") { delegate.exporter.exportCurrentSheet() }
+                    .keyboardShortcut("e", modifiers: [.command, .option])
+                    .disabled(!delegate.exporter.canExport)
+                Button("Send Current Sheet to CNCjs") { delegate.exporter.sendCurrentSheet() }
+                    .disabled(!delegate.exporter.canSend)
             }
             CommandMenu("Piece") {
                 Button("Rotate Clockwise") { if let id = project.selection { project.rotate(id, clockwise: true) } }
@@ -53,6 +62,10 @@ struct GcocoApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(project.isEmpty)
             }
+        }
+        // After the main window: SwiftUI opens the first scene at launch.
+        Settings {
+            SettingsView(cncjs: delegate.cncjs)
         }
     }
 }
@@ -83,6 +96,8 @@ enum AboutPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let project = Project()
+    let cncjs = CNCjsSettings()
+    lazy var exporter = Exporter(project: project, cncjs: cncjs)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when started as a bare executable (`swift run GcocoApp`) rather than from the .app bundle.
@@ -106,14 +121,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Replacing the window's delegate instead makes SwiftUI drop the window.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil,
                                                queue: .main) { [weak self] note in
-            guard let window = note.object as? NSWindow, let button = window.standardWindowButton(.closeButton),
-                  button.action != #selector(AppDelegate.closeClicked(_:)) else { return }
-            button.target = self
-            button.action = #selector(AppDelegate.closeClicked(_:))
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, self.isMainWindow(window),
+                      let button = window.standardWindowButton(.closeButton),
+                      button.action != #selector(AppDelegate.closeClicked(_:)) else { return }
+                button.target = self
+                button.action = #selector(AppDelegate.closeClicked(_:))
+            }
         }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.handleShortcut(event) == true } ? nil : event
         }
+    }
+
+    /// The layout window (SwiftUI names it after the scene id "main"), as
+    /// opposed to Settings, About and panels.
+    private func isMainWindow(_ window: NSWindow?) -> Bool {
+        window?.identifier?.rawValue.hasPrefix("main") == true
     }
 
     @objc func closeClicked(_ sender: NSButton) {
@@ -187,6 +211,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleShortcut(_ event: NSEvent) -> Bool {
         guard NSApp.modalWindow == nil, event.window?.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        if event.keyCode == 43, mods == [.command] { // ",": Settings, from any window
+            // macOS 14+ ignores a direct showSettingsWindow:, so press the
+            // app menu's own Settings… item.
+            guard let menu = NSApp.mainMenu?.items.first?.submenu,
+                  let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," && $0.isEnabled })
+            else { return false }
+            menu.performActionForItem(at: index)
+            return true
+        }
+        // Everything else acts on the layout; Settings has text fields of its own.
+        guard isMainWindow(event.window) else { return false }
         let id = project.selection
         switch (event.keyCode, mods) {
         case (15, [.command]): // R
@@ -207,6 +242,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             redo()
         case (1, [.command]): // S
             saveLayout()
+        case (14, [.command]): // E
+            exporter.exportAll()
+        case (14, [.command, .option]):
+            exporter.exportCurrentSheet()
         case (13, [.command]): // W: close through the same question as the close button
             guard let window = event.window, let button = window.standardWindowButton(.closeButton),
                   button.action == #selector(closeClicked(_:)) else { return false }

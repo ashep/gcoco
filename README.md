@@ -10,7 +10,7 @@ Designed for Grbl and LinuxCNC machines. Handles standard G-code from common CAM
 
 **[Download the latest release](https://github.com/ashep/gcoco/releases/latest)**: the macOS app, Apple Silicon and Intel, macOS 14 or later. See [Installation](#installation) for the first launch.
 
-![GcoCo with the five parts of a plywood enclosure on two sheets](assets/screenshot.png)
+![GcoCo with the seven parts of a plywood enclosure nested on one sheet](assets/screenshot.png)
 
 *Five parts of a plywood enclosure on a 280 × 200 mm work area: the cutting toolpaths of each part, the selected part
 highlighted, a second sheet for what doesn't fit, and the machine settings in the sidebar.*
@@ -46,11 +46,35 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
   removing pieces, Auto Arrange and Clear All. A drag is one step.
 - **Auto Arrange** (⇧⌘R) re-packs everything; the context menu in the sidebar duplicates a piece, moves it to another
   sheet or removes it.
-- **Export…** writes one `combined_N.gcode` per sheet into the folder you choose.
+- **Export** (⌘E) opens a menu: **Export All Sheets…** writes one `combined_N.gcode` per sheet into the folder you
+  choose, and **Export Current Sheet…** (⌥⌘E) saves just the sheet on screen. The **Send to CNCjs** button next to it
+  loads the current sheet straight into [CNCjs](#sending-to-cncjs) on another computer. The same commands are in the
+  File menu.
 
 Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches. **Save
 Layout** (⌘S) keeps the pieces and their positions until the next launch; quitting or closing the window with
 unsaved changes offers to save them.
+
+### Sending to CNCjs
+
+GcoCo can load the current sheet into [CNCjs](https://github.com/cncjs/cncjs) running on another computer, such as a
+Raspberry Pi next to the machine, over its HTTP API. Set it up in **GcoCo ▸ Settings… ▸ CNCjs** (⌘,):
+
+- **Address**: where the CNCjs page is, for example `192.168.1.10:8000` (port 8000 is assumed if you leave it out).
+- **Machine port**: leave it empty to send to the machine connected in CNCjs. Set it only if CNCjs has several
+  machines connected: the serial port as CNCjs shows it, for example `/dev/ttyUSB0`. **Test** lists the connected
+  machines under **Found**.
+- **User** and **Password**: only if CNCjs has user accounts. The password is kept in the Keychain.
+
+**Test** checks the connection; **Save** stores the settings and enables the **Send to CNCjs** button. Sending names
+the machine and asks first, then the program shows up in CNCjs as `combined_N.gcode`, replacing the one loaded there; check it and start the job in CNCjs.
+GcoCo never starts the machine. The machine must be connected (port open) in CNCjs, and GcoCo refuses to send
+while a job is running or paused there, since CNCjs would replace it. CNCjs only accepts computers on
+the local network unless `allowRemoteAccess` is on in its `~/.cncrc`.
+
+On the first connection macOS asks whether GcoCo may find devices on your local network: allow it. If you
+declined, turn GcoCo on in System Settings ▸ Privacy & Security ▸ Local Network. After updating GcoCo macOS may block
+it again while the switch still shows it allowed: turn the switch off and on.
 
 ### Fast travel
 

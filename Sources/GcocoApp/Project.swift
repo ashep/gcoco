@@ -149,7 +149,11 @@ final class Project {
     }
 
     var problemCount: Int {
-        sheets.indices.reduce(0) { $0 + issues(onSheet: $1).values.filter { !$0.isEmpty }.count }
+        sheets.indices.reduce(0) { $0 + problemCount(onSheet: $1) }
+    }
+
+    func problemCount(onSheet sheet: Int) -> Int {
+        issues(onSheet: sheet).values.filter { !$0.isEmpty }.count
     }
 
     func toolpath(for id: UUID) -> Toolpath? {
@@ -364,6 +368,12 @@ final class Project {
     func export(to directory: URL) throws -> [URL] {
         try Combiner.write(sheets.indices.map(batch), safeZ: safeZ,
                            rapidAbove: rapidTravel ? rapidHeight : nil, to: directory)
+    }
+
+    /// The combined program for one sheet, as `export` writes it.
+    func render(sheet: Int) -> String {
+        Combiner.render(batch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? rapidHeight : nil,
+                        number: sheet + 1, total: sheets.count)
     }
 
     func existingOutputs(in directory: URL) -> [String] {
