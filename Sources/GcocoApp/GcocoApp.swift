@@ -74,7 +74,8 @@ enum AboutPanel {
         var link = base
         link[.link] = repository
         credits.append(NSAttributedString(string: "github.com/ashep/gcoco", attributes: link))
-        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        // An empty build version hides the "(1.0.0)" the panel adds after the version.
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .version: ""])
         NSApp.activate(ignoringOtherApps: true)
     }
 }
