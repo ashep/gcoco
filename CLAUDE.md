@@ -8,6 +8,10 @@ gcoco combines multiple per-part G-code files (mm, absolute coordinates, Grbl/Li
 
 gcoco started as a Go CLI; it was ported to Swift with byte-identical output and the Go code removed. The Go version is in git history (last at commit `7a0afa9`) if a reference is needed.
 
+## Keeping docs current
+
+Keep README.md and this file up to date: update them in the same change as the code, whenever a change affects user-facing behaviour (README) or architecture, commands, gotchas or the release process (CLAUDE.md).
+
 ## Toolchain constraint
 
 The development Mac has only the Xcode Command Line Tools (Intel, no room for Xcode). Consequences:
@@ -28,6 +32,8 @@ swift run GcocoApp                           # run the app without bundling
 swift scripts/make-icon.swift                # redraw Resources/AppIcon.icns (committed)
 ```
 
+`build-app.sh` builds only the release `build/GcoCo.app`; `swift run GcocoApp` uses the separate debug build, so when the user reports a fix "didn't change anything", first check which one they launched. Quit a running app before rebuilding: `osascript -e 'quit app "GcoCo"'`.
+
 To check that a core change does not alter output, run the CLI before and after on the same files and diff the `combined_N.gcode` files, ignoring the `; generated:` line.
 
 ## Architecture
@@ -40,7 +46,6 @@ To check that a core change does not alter output, run the CLI before and after 
 - **Rotation** — `Piece.rotation` (90° steps about the program origin). `Piece.rotated(by:)` keeps the id and rotates `box` and `segments` exactly; `lines` stay as read and are rotated only when written.
 - **Combiner** — renders a batch from `Piece.lines` (files are not re-read): header (G21, G90, safe Z), per piece a rapid to its bbox corner then every line with X/Y offset and numbers reformatted to `%.3f`, footer (`G0 X0 Y0`, `M2`). Lines whose first word is in `skipCommands` are dropped. I/J are deliberately not shifted. For rotated pieces it tracks the tool position, because an X-only move can become a Y move: it writes both X and Y whenever either is given and rotates I/J (G2/G3 keep their direction). Unrotated pieces take the old per-word path, so their output is byte-identical to before rotation existed; keep it that way. The selftest `Combiner/RotatedOutputMatchesPreview` re-parses written output and compares it with the previewed toolpath for every rotation.
 - **LayoutCheck** — flags pieces outside the work area or closer than `spacing` to another; used by the app for red highlighting and the export warning. Packer output must never trip it (selftest checks this).
-
 - **Rapid travel** — optional (`rapidAbove`). `Combiner.ToolState` tracks Z, the program's motion mode and the mode the written file leaves the machine in (`outMode`). A G1 with both ends at or above the height becomes G0; a Z-only G1 crossing it is split in two at the height. Because G0 is modal, the next cutting line gets its G word back when `outMode` differs. With `rapidAbove == nil` output is byte-identical to before; `Rapid/CutPathUnchanged` checks that cutting moves never change.
 
 The combiner offsets coordinates as if absolute and strips G91, so relative-mode input is measured correctly by the parser but not translated correctly in output.
@@ -56,7 +61,8 @@ The combiner offsets coordinates as if absolute and strips G91, so relative-mode
 - Saving: ⌘S writes `SavedLayout` (GcocoCore: each piece's source text, name, rotation, sheet offsets; geometry is re-parsed on load) to `~/Library/Application Support/GcoCo/layout.json`; `Project.init` restores it. `Project.hasUnsavedChanges` is set when `sheets` or a piece changes (not when switching sheets) and cleared by save. Quitting with unsaved changes asks Save / Cancel / Don't Save: the window's close button is re-targeted to `AppDelegate.closeClicked`, which asks while the window is still up (File ▸ Close and ⌘W press it too; ⌘W and ⌘S are also caught by key code for Cyrillic layouts); closing the main window quits via a `willClose` observer (which only quits if no window is still visible: SwiftUI also posts `willClose` for the window when files are opened into the running app, without closing it), not `applicationShouldTerminateAfterLastWindowClosed`, which also fires when the alert closes and would ask twice; `applicationShouldTerminate` asks for ⌘Q. Do not replace the window's `delegate` to intercept closing: SwiftUI then drops the window.
 - Undo: `Project` keeps its own snapshot stacks (`Snapshot` = pieces, sheets, colour slots; cheap because pieces are values sharing their lines). Each public edit records `before` and calls `recordUndo`, which skips no-op steps; a canvas drag records once on drag end. Edit ▸ Undo/Redo replace the standard group and go to the field editor's own undo manager while a number field is being edited; ⌘Z/⇧⌘Z are also caught by key code. Machine settings are not undoable.
 - README images live in `assets/` (`docs/` is gitignored): `assets/icon.png` is a 256 px render from `scripts/make-icon.swift`, `assets/screenshot.png` a window capture.
-- GcoCo ▸ About GcoCo shows the standard About panel with credits (author, repository link): `AboutPanel`.
+- GcoCo ▸ About GcoCo shows the standard About panel with credits (author, repository link): `AboutPanel`. It passes an empty `.version`, since the build number equals the version and the panel would show "1.0.0 (1.0.0)".
+- The status bar has a fixed height: the X/Y fields shown for a selected piece are taller than the hint text, and a growing bar shrank the canvas.
 - Dialogs use `NSOpenPanel`/`NSAlert` directly rather than SwiftUI file importers.
 - Number inputs use `NumberField` (an `NSTextField` wrapper), not SwiftUI `TextField`: it selects all on the click that focuses it and refuses non-numeric typing. The window makes a field first responder *before* its `mouseDown`, so "focused by this click" is detected in `becomeFirstResponder` from `NSApp.currentEvent`; selecting asynchronously instead gets undone by the click.
 
@@ -65,3 +71,5 @@ The combiner offsets coordinates as if absolute and strips G91, so relative-mode
 - The app is distributed as a zip on GitHub Releases, ad-hoc signed (no Developer ID, not notarized): users allow it once in Privacy & Security → Open Anyway (README "Installation"). The CLI is not released as a binary.
 - arm64 is cross-compiled on this Intel Mac with `swift build --triple arm64-apple-macosx14.0` and merged with `lipo`; the arm64 slice cannot be run here. Builds with `--triple` check actor isolation more strictly than host builds (`AppDelegate` had to be `@MainActor`), so run `make-release.sh` before tagging.
 - To release: bump `VERSION` in `scripts/build-app.sh`, commit, run `./scripts/make-release.sh`, then `gh release create v<version> build/GcoCo-<version>.zip` with notes. Ask the user before publishing.
+- Release notes follow the rig2mac releases: a **Changes** list (or **Features** for a first release), **Install** (which zip, replace the old app, Apple Silicon and Intel, macOS 14+, settings and saved layout are kept), then the Open Anyway / `xattr -dr com.apple.quarantine /Applications/GcoCo.app` paragraph.
+- Keep the bundle id `com.github.ashep.gcoco`: changing it would lose users' settings.
