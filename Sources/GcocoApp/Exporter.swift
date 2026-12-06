@@ -14,7 +14,8 @@ final class Exporter {
         self.cncjs = cncjs
     }
 
-    var canExport: Bool { !project.isEmpty }
+    /// Something to write: at least one piece not disabled.
+    var canExport: Bool { !project.exportedSheets.isEmpty }
     var canSend: Bool { canExport && cncjs.isConfigured && !isSending }
 
     /// Writes one `combined_N.gcode` per sheet into a chosen folder.
@@ -51,7 +52,8 @@ final class Exporter {
     /// Writes the current sheet to a file of the user's choice.
     func exportCurrentSheet() {
         let sheet = project.currentSheet
-        guard canExport, confirm(problems: project.problemCount(onSheet: sheet), action: "Export Anyway") else { return }
+        guard canExport, hasPieces(sheet),
+              confirm(problems: project.problemCount(onSheet: sheet), action: "Export Anyway") else { return }
 
         let panel = NSSavePanel()
         panel.title = "Export Sheet \(sheet + 1)"
@@ -71,7 +73,8 @@ final class Exporter {
     /// Loads the current sheet into CNCjs. The job is started there, not here.
     func sendCurrentSheet() {
         let sheet = project.currentSheet
-        guard canSend, confirm(problems: project.problemCount(onSheet: sheet), action: "Send Anyway") else { return }
+        guard canSend, hasPieces(sheet),
+              confirm(problems: project.problemCount(onSheet: sheet), action: "Send Anyway") else { return }
 
         let name = Combiner.fileName(forBatch: sheet + 1)
         var values = cncjs.values()
@@ -114,6 +117,16 @@ final class Exporter {
         let config = NSImage.SymbolConfiguration(pointSize: 48, weight: .regular)
             .applying(NSImage.SymbolConfiguration(paletteColors: [.white, color]))
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+    }
+
+    /// Says so when every piece on the sheet is disabled. False means nothing to write.
+    private func hasPieces(_ sheet: Int) -> Bool {
+        guard !project.hasEnabledPieces(onSheet: sheet) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Every piece on sheet \(sheet + 1) is disabled"
+        alert.informativeText = "Disabled pieces are left out of exported files. Enable a piece to cut it."
+        alert.runModal()
+        return false
     }
 
     /// Warns about pieces marked in red. False means cancel.

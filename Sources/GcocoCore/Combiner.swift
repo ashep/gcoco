@@ -17,13 +17,14 @@ public enum Combiner {
     }
 
     /// Writes one combined file per batch into `directory` and returns their URLs.
-    /// See `render` for `rapidAbove`.
+    /// See `render` for `rapidAbove` and `endCode`.
     @discardableResult
-    public static func write(_ batches: [Batch], safeZ: Double, rapidAbove: Double? = nil,
+    public static func write(_ batches: [Batch], safeZ: Double, rapidAbove: Double? = nil, endCode: String = "",
                              to directory: URL, date: Date = Date()) throws -> [URL] {
         try batches.enumerated().map { i, batch in
             let url = directory.appendingPathComponent(fileName(forBatch: i + 1))
-            let text = render(batch, safeZ: safeZ, rapidAbove: rapidAbove, number: i + 1, total: batches.count, date: date)
+            let text = render(batch, safeZ: safeZ, rapidAbove: rapidAbove, endCode: endCode,
+                              number: i + 1, total: batches.count, date: date)
             try text.write(to: url, atomically: true, encoding: .utf8)
             return url
         }
@@ -34,7 +35,10 @@ public enum Combiner {
     /// With `rapidAbove` set, G1 moves that start and end at or above that Z are
     /// written as G0. CAM tools like Fusion for Personal Use slow travel down to
     /// the cutting feed rate this way. Without it, input lines are kept as they are.
-    public static func render(_ batch: Batch, safeZ: Double, rapidAbove: Double? = nil,
+    ///
+    /// `endCode` (the user's own G-code, e.g. spindle off or a parking move) is
+    /// written as it is after the return to X0 Y0, before the final M2.
+    public static func render(_ batch: Batch, safeZ: Double, rapidAbove: Double? = nil, endCode: String = "",
                               number: Int, total: Int, date: Date = Date()) -> String {
         let stamp = ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: .withInternetDateTime)
         var out = ""
@@ -47,7 +51,15 @@ public enum Combiner {
         emit("; generated: \(stamp)")
         emit("G21")
         emit("G90")
-        emit("G0 Z\(Lexer.format(safeZ))")
+        // Every XY move between pieces happens at the clearance height: safe
+        // Z, or higher if a program itself goes higher (its CAM clearance,
+        // e.g. Z15 from Fusion), so travel never comes lower than any program
+        // left the tool. The tool is not lowered to safe Z over a piece: the
+        // program's own first rapid then ran across the piece 5 mm above the
+        // stock. Work coordinates, not G53: machine Z0 is the top of travel
+        // only on a homed machine.
+        let clearance = "G0 Z\(Lexer.format(clearanceZ(batch, safeZ: safeZ)))"
+        emit(clearance)
 
         for (j, p) in batch.enumerated() {
             emit("")
@@ -55,21 +67,77 @@ public enum Combiner {
             // Rapid to the piece's bounding-box corner in the working area.
             emit("G0 X\(Lexer.format(p.offset.x + p.piece.box.minX)) Y\(Lexer.format(p.offset.y + p.piece.box.minY))")
             var state = ToolState()
-            for line in p.piece.lines {
+            // The spindle keeps running into the next piece when it uses the
+            // same tool: CAM programs stop it at their end and the next one
+            // starts it again, with no pause for it to spin up before cutting.
+            let next = j + 1 < batch.count ? batch[j + 1].piece : nil
+            let keptRunning = next.flatMap { tool(of: $0) == tool(of: p.piece) ? finalSpindleStop(p.piece) : nil }
+            for (i, line) in p.piece.lines.enumerated() {
+                if i == keptRunning {
+                    emit("; \(Lexer.trim(line)) left out: the spindle keeps running into the next piece")
+                    continue
+                }
                 if let t = transform(line, by: p.offset, rotation: p.piece.rotation, rapidAbove: rapidAbove, state: &state) {
                     emit(t)
                 }
             }
             if j < batch.count - 1 {
-                emit("G0 Z\(Lexer.format(safeZ))")
+                emit(clearance)
             }
         }
 
         emit("")
-        emit("G0 Z\(Lexer.format(safeZ))")
+        emit(clearance)
         emit("G0 X0 Y0")
+        let end = Lexer.lines(of: endCode.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !end.isEmpty {
+            emit("; end G-code")
+            end.forEach(emit)
+        }
         emit("M2")
         return out
+    }
+
+    /// Words of a line in upper case, without comments.
+    static func words(_ line: String) -> [String] {
+        var code = Substring(line)
+        if let i = code.firstIndex(of: ";") { code = code[..<i] }
+        var result = "", inComment = false
+        for c in code {
+            if c == "(" { inComment = true } else if c == ")" { inComment = false } else if !inComment { result.append(c) }
+        }
+        return Lexer.fields(result.uppercased())
+    }
+
+    /// The first tool number a program selects (`T1`), or nil if it selects none.
+    static func tool(of piece: Piece) -> Int? {
+        for line in piece.lines {
+            for w in words(line) where w.first == "T" {
+                if let n = Int(w.dropFirst()) { return n }
+            }
+        }
+        return nil
+    }
+
+    static let spindleStops: Set<String> = ["M5", "M05"]
+    static let spindleStarts: Set<String> = ["M3", "M03", "M4", "M04"]
+
+    /// Index of the line that stops the spindle at the end of a program: the
+    /// last line that is only `M5`, if the program does not start the spindle
+    /// again after it. Nil if there is none.
+    static func finalSpindleStop(_ piece: Piece) -> Int? {
+        for i in piece.lines.indices.reversed() {
+            let w = words(piece.lines[i])
+            if w.contains(where: spindleStarts.contains) { return nil }
+            if w.count == 1, spindleStops.contains(w[0]) { return i }
+        }
+        return nil
+    }
+
+    /// The height to travel at between pieces: `safeZ`, or the highest Z any
+    /// program in the batch goes to, whichever is higher.
+    static func clearanceZ(_ batch: Batch, safeZ: Double) -> Double {
+        batch.compactMap(\.piece.topZ).reduce(safeZ, max)
     }
 
     /// What the combiner knows about the machine while it copies one program.

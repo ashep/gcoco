@@ -56,7 +56,9 @@ struct ContentView: View {
         let edited = project.hasUnsavedChanges ? "Edited" : ""
         if project.isEmpty { return edited }
         let sheets = project.sheets.count
+        let disabled = project.disabledCount
         let count = "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
+            + (disabled > 0 ? ", \(disabled) disabled" : "")
         return edited.isEmpty ? count : "\(count) — \(edited)"
     }
 
@@ -159,6 +161,8 @@ struct Sidebar: View {
         Button("Rotate 90° Left") { project.rotate(id) }
         Button("Rotate 90° Right") { project.rotate(id, clockwise: true) }
         Divider()
+        Button(project.isDisabled(id) ? "Enable" : "Disable") { project.toggleDisabled(id) }
+        Divider()
         Button("Duplicate") { project.duplicate(id) }
         Menu("Move to Sheet") {
             ForEach(project.sheets.indices, id: \.self) { s in
@@ -179,14 +183,21 @@ struct PieceRow: View {
 
     var body: some View {
         if let piece = project.piece(id) {
+            let disabled = project.isDisabled(id)
             HStack(spacing: 8) {
+                Toggle("Cut", isOn: Binding(get: { !disabled }, set: { project.setDisabled(id, !$0) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .help(disabled ? "Disabled: left out of exported files. Click to cut it." : "Uncheck to leave this piece out of exported files")
                 Circle()
-                    .fill(Palette.color(project.colorSlots[id]))
+                    .fill(disabled ? Color.secondary.opacity(0.45) : Palette.color(project.colorSlots[id]))
                     .frame(width: 9, height: 9)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(piece.name).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(disabled ? .secondary : .primary)
                     Text("\(format(piece.box.width)) × \(format(piece.box.height)) mm"
-                         + (piece.rotation == .none ? "" : " · ↺\(piece.rotation.degrees)°"))
+                         + (piece.rotation == .none ? "" : " · ↺\(piece.rotation.degrees)°")
+                         + (disabled ? " · disabled" : ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

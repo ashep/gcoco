@@ -162,6 +162,8 @@ struct SheetCanvas: View {
             var color: Color
             var selected: Bool
             var problem: Bool
+            /// Not cut: drawn faded and grey.
+            var disabled: Bool
         }
         var width: Double
         var height: Double
@@ -182,7 +184,8 @@ struct SheetCanvas: View {
                 path: project.toolpath(for: item.id)?.cut,
                 color: Palette.color(project.colorSlots[item.id]),
                 selected: item.id == project.selection,
-                problem: !(issues[item.id] ?? []).isEmpty)
+                problem: !(issues[item.id] ?? []).isEmpty,
+                disabled: item.disabled)
         }
         return Scene(width: project.width, height: project.height, items: items)
     }
@@ -195,7 +198,8 @@ struct SheetCanvas: View {
         drawLabels(&ctx, area, scene)
 
         for item in scene.items {
-            let color = item.color, selected = item.selected, problem = item.problem
+            let color = item.disabled ? Color.secondary.opacity(0.45) : item.color
+            let selected = item.selected, problem = item.problem
             let box = vp.rect(item.box)
             let frame = Path(box.insetBy(dx: -0.5, dy: -0.5))
 

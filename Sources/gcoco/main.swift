@@ -6,7 +6,8 @@ let usage = """
 
       --width N        Working area width in mm (required)
       --height N       Working area height in mm (required)
-      --safe-z N       Safe Z height for rapid moves between pieces (default 5)
+      --safe-z N       Lowest Z for travel between pieces (default 5); higher if
+                       a program goes higher
       --spacing N      Minimum spacing between pieces in mm (default 1)
       --output-dir D   Directory for output files (default .)
       --rotate         Allow turning pieces 90° when that packs better
@@ -14,6 +15,8 @@ let usage = """
                        or "up" (columns along Y) first
       --rapid-above N  Write G1 moves at or above Z=N as G0 (speeds up CAM
                        output with slowed-down travel, e.g. Fusion for Personal Use)
+      --end-gcode F    Add the G-code in file F to the end of every output file,
+                       before the final M2
     """
 
 func fail(_ message: String, showUsage: Bool = false) -> Never {
@@ -26,6 +29,7 @@ func fail(_ message: String, showUsage: Bool = false) -> Never {
 // stops at the first non-flag argument or "--".
 var numbers: [String: Double] = ["width": 0, "height": 0, "safe-z": 5, "spacing": 1]
 var outDir = "."
+var endCodeFile: String?
 var rotate = false
 var rapidAbove: Double?
 var fill = FillDirection.right
@@ -53,7 +57,7 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
         }
         continue
     }
-    guard ["output-dir", "rapid-above", "fill"].contains(name) || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
+    guard ["output-dir", "rapid-above", "fill", "end-gcode"].contains(name) || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
     if value == nil {
         guard let next = args.first else { fail("flag needs an argument: -\(name)", showUsage: true) }
         value = next
@@ -61,6 +65,8 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
     }
     if name == "output-dir" {
         outDir = value!
+    } else if name == "end-gcode" {
+        endCodeFile = value!
     } else if name == "fill" {
         guard let d = FillDirection(rawValue: value!) else { fail("invalid value \"\(value!)\" for flag -fill (right or up)", showUsage: true) }
         fill = d
@@ -82,6 +88,15 @@ if width <= 0 || height <= 0 {
 }
 if files.isEmpty {
     fail("at least one G-code file is required", showUsage: true)
+}
+
+var endCode = ""
+if let endCodeFile {
+    do {
+        endCode = try String(contentsOfFile: endCodeFile, encoding: .utf8)
+    } catch {
+        fail("read \(endCodeFile): \(error.localizedDescription)")
+    }
 }
 
 var pieces: [Piece] = []
@@ -119,7 +134,7 @@ let batches = result.batches.map { batch in
     }
 }
 do {
-    try Combiner.write(batches, safeZ: safeZ, rapidAbove: rapidAbove, to: URL(fileURLWithPath: outDir))
+    try Combiner.write(batches, safeZ: safeZ, rapidAbove: rapidAbove, endCode: endCode, to: URL(fileURLWithPath: outDir))
 } catch {
     fail("write: \(error.localizedDescription)")
 }

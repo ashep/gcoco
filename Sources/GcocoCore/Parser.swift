@@ -14,6 +14,9 @@ public struct Piece: Identifiable, Sendable {
     /// Toolpath in the program's own coordinates, before rotation. Kept as read,
     /// so turning a piece with many curves costs nothing.
     public let sourceSegments: [Segment]
+    /// The highest Z the program moves to (its own clearance height), or nil
+    /// if it never sets Z. The combiner travels between pieces at least this high.
+    public let topZ: Double?
 
     /// Toolpath in the rotated program's own coordinates, for previews and
     /// tests. Computed on each access.
@@ -24,8 +27,9 @@ public struct Piece: Identifiable, Sendable {
 
     /// `box` includes `rotation`; `segments` does not (they are as read).
     public init(id: UUID = UUID(), name: String, lines: [String], rotation: Rotation = .none,
-                box: BBox, segments: [Segment]) {
+                box: BBox, segments: [Segment], topZ: Double? = nil) {
         self.id = id
+        self.topZ = topZ
         self.name = name
         self.lines = lines
         self.rotation = rotation
@@ -35,14 +39,14 @@ public struct Piece: Identifiable, Sendable {
 
     /// A copy of this piece with a new identity, for cutting the same part more than once.
     public func duplicate() -> Piece {
-        Piece(name: name, lines: lines, rotation: rotation, box: box, segments: sourceSegments)
+        Piece(name: name, lines: lines, rotation: rotation, box: box, segments: sourceSegments, topZ: topZ)
     }
 
     /// The same piece (same identity) turned a further `step` counter-clockwise.
     public func rotated(by step: Rotation) -> Piece {
         guard step != .none else { return self }
         return Piece(id: id, name: name, lines: lines, rotation: rotation.adding(step),
-                     box: step.apply(box), segments: sourceSegments)
+                     box: step.apply(box), segments: sourceSegments, topZ: topZ)
     }
 }
 
@@ -72,6 +76,7 @@ public enum Parser {
         var mode = "G0"
         /// Tool height, unknown until the program sets it.
         var z: Double?
+        var topZ: Double?
         var box: BBox?
         var segments: [Segment] = []
 
@@ -199,10 +204,11 @@ public enum Parser {
             case "G2", "G3": arcMove(target(params), clockwise: mode == "G2")
             default: linearMove(target(params))
             }
+            if let z { topZ = max(topZ ?? z, z) }
         }
 
         guard let box else { throw ParseError.noXYMoves }
-        return Piece(name: name, lines: lines, box: box, segments: segments)
+        return Piece(name: name, lines: lines, box: box, segments: segments, topZ: topZ)
     }
 
     /// Loads and parses a G-code file.

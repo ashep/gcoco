@@ -26,13 +26,21 @@ public struct SavedLayout: Codable, Equatable, Sendable {
     public var pieces: [SavedPiece]
     public var sheets: [[SavedItem]]
     public var currentSheet: Int
+    /// Pieces left out of exported files; absent in layouts saved before it existed.
+    public var disabled: [UUID]?
 
-    public init(pieces: [Piece], sheets: [[(id: UUID, offset: Point)]], currentSheet: Int) {
+    /// Ids of the pieces left out of exported files.
+    public var disabledIDs: Set<UUID> { Set(disabled ?? []) }
+
+    public init(pieces: [Piece], sheets: [[(id: UUID, offset: Point)]], currentSheet: Int,
+                disabled: Set<UUID> = []) {
         self.pieces = pieces.map {
             SavedPiece(id: $0.id, name: $0.name, text: $0.lines.joined(separator: "\n"), rotation: $0.rotation.degrees)
         }
         self.sheets = sheets.map { $0.map { SavedItem(id: $0.id, x: $0.offset.x, y: $0.offset.y) } }
         self.currentSheet = currentSheet
+        // Sorted, so saving the same layout twice writes the same file.
+        self.disabled = disabled.isEmpty ? nil : disabled.sorted { $0.uuidString < $1.uuidString }
     }
 
     public enum LoadError: Error, Equatable {
@@ -46,7 +54,8 @@ public struct SavedLayout: Codable, Equatable, Sendable {
         var restored: [Piece] = []
         for saved in pieces {
             guard let parsed = try? Parser.parse(text: saved.text, name: saved.name) else { continue }
-            let piece = Piece(id: saved.id, name: saved.name, lines: parsed.lines, box: parsed.box, segments: parsed.segments)
+            let piece = Piece(id: saved.id, name: saved.name, lines: parsed.lines, box: parsed.box, segments: parsed.segments,
+                              topZ: parsed.topZ)
             restored.append(piece.rotated(by: Rotation(rawValue: saved.rotation) ?? .none))
         }
         let known = Set(restored.map(\.id))

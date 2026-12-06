@@ -51,6 +51,10 @@ struct GcocoApp: App {
                 Button("Duplicate") { if let id = project.selection { project.duplicate(id) } }
                     .keyboardShortcut("d")
                     .disabled(project.selection == nil)
+                Button(project.selection.map(project.isDisabled) == true ? "Enable" : "Disable") {
+                    if let id = project.selection { project.toggleDisabled(id) }
+                }
+                .disabled(project.selection == nil)
                 Divider()
                 // Plain Delete/Backspace is handled in `handleShortcut`, not here: a menu
                 // shortcut without ⌘ would also fire while typing in a field.

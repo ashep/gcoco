@@ -25,7 +25,16 @@ Each input file is assumed to have its own origin at (0, 0, 0). gcoco:
 3. If pieces don't all fit, splits them across multiple output files
 4. Writes combined output files with all coordinates translated to their assigned positions
 
-Between pieces the tool lifts to a safe Z height, rapids to the next piece's position, then continues.
+The tool moves across the work area only at the clearance height: the safe Z height, or the highest Z any of the
+sheet's programs goes to if that is higher (the clearance height set in the CAM, such as Z15 from Fusion). It goes
+there at the start of the file, between pieces and before returning to X0 Y0 at the end, then each piece's own
+program takes it down. All heights are in work coordinates: machine coordinates (`G53`) are not used, since machine
+Z0 is the top of travel only on a homed machine.
+
+The spindle keeps running from one piece to the next. CAM programs usually stop it at their end (`M5`) and the
+next one starts it again with no pause to spin up before cutting, so the `M5` that ends a piece is left out (a
+comment marks where) when the next piece uses the same tool (`T` number). The last piece's `M5` stays, and so
+does one before a different tool, so the spindle is stopped for a manual tool change.
 
 ## macOS app
 
@@ -41,6 +50,10 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
   button or the context menu. **⌘D** duplicates it, **Delete** (⌫ or ⌦) removes it.
   With **Rotate pieces when arranging** on, automatic placement also turns pieces when that fits more on a sheet.
 - Pieces outside the work area or closer to each other than the spacing are marked in red.
+- Uncheck a piece in the sidebar (or choose **Disable** in its context menu or the Piece menu) to leave it out of
+  exported and sent files, for example to recut one part of a sheet. A disabled piece stays where it is, drawn in
+  grey, and is not checked for overlaps. A sheet whose pieces are all disabled gets no file; the other files keep
+  their sheet numbers.
 - **Fill sheets: Right / Up** sets which way automatic placement fills a sheet: rows from the bottom left, leaving
   spare stock as a strip along the top, or columns, leaving it on the right.
 - **Undo** (⌘Z) and **Redo** (⇧⌘Z) step through layout changes: adding, moving, turning, duplicating and
@@ -52,7 +65,9 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
   loads the current sheet straight into [CNCjs](#sending-to-cncjs) on another computer. The same commands are in the
   File menu.
 
-Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches. **Save
+Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches.
+**GcoCo ▸ Settings… ▸ G-code** (⌘,) holds G-code added to the end of every exported or sent file, before the
+final `M2`: for example `M5` to stop the spindle, or a move that parks the machine. **Save
 Layout** (⌘S) keeps the pieces and their positions until the next launch; quitting or closing the window with
 unsaved changes offers to save them.
 
@@ -125,12 +140,13 @@ gcoco [flags] file1.gcode file2.gcode ...
 |----------------|----------|----------------------------------------------|
 | `--width`      | required | Working area width in mm                     |
 | `--height`     | required | Working area height in mm                    |
-| `--safe-z`     | `5`      | Z height for rapid moves between pieces (mm) |
+| `--safe-z`     | `5`      | Lowest Z for travel between pieces (mm); higher if a program goes higher |
 | `--spacing`    | `1`      | Minimum gap between pieces (mm)              |
 | `--output-dir` | `.`      | Directory for output files                   |
 | `--rotate`     | off      | Allow turning pieces 90° to pack better      |
 | `--rapid-above`| off      | Write G1 travel at or above this Z as G0 (mm) |
 | `--fill`       | `right`  | Fill rows along X first (`right`) or columns along Y (`up`) |
+| `--end-gcode`  | none     | File with G-code added to the end of every output file, before `M2` |
 
 ### Example
 
@@ -158,8 +174,11 @@ area (plus spacing) is reported as an error.
 Each combined file:
 
 - Sets absolute mode (`G90`) and mm units (`G21`)
-- Lifts to safe Z before the first piece and between pieces
-- Returns to origin (`G0 X0 Y0`) and ends with `M2` at the end
+- Moves the tool to the clearance height (safe Z or the programs' highest Z) at the start, between pieces and at
+  the end
+- Leaves out the `M5` at the end of a piece when the next piece uses the same tool
+- Returns to origin (`G0 X0 Y0`), then your end G-code if set (Settings ▸ G-code or `--end-gcode`), and ends
+  with `M2`
 
 The following codes are stripped from input files and handled at the combined file level: `G21`, `G90`, `G91`, `G28`,
 `M2`, `M30`.

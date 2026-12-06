@@ -7,6 +7,8 @@ import SwiftUI
 struct SheetItem: Identifiable, Hashable {
     let id: UUID
     var offset: Point
+    /// Left out of exported and sent files; still shown, kept in place and packed.
+    var disabled = false
 }
 
 /// Everything the window shows: loaded pieces, how they are laid out on
@@ -87,7 +89,8 @@ final class Project {
         let ordered = pieces.values.sorted { colorSlots[$0.id, default: 0] < colorSlots[$1.id, default: 0] }
         let layout = SavedLayout(pieces: ordered,
                                  sheets: sheets.map { $0.map { (id: $0.id, offset: $0.offset) } },
-                                 currentSheet: currentSheet)
+                                 currentSheet: currentSheet,
+                                 disabled: Set(sheets.joined().filter(\.disabled).map(\.id)))
         try layout.write(to: Self.layoutURL)
         hasUnsavedChanges = false
     }
@@ -104,7 +107,8 @@ final class Project {
                 colorSlots[p.id] = nextColorSlot
                 nextColorSlot += 1
             }
-            sheets = items.map { $0.map { SheetItem(id: $0.id, offset: $0.offset) } }
+            let disabled = saved.disabledIDs
+            sheets = items.map { $0.map { SheetItem(id: $0.id, offset: $0.offset, disabled: disabled.contains($0.id)) } }
             // Pieces the file listed but placed on no sheet still need one.
             let placed = Set(sheets.joined().map(\.id))
             for p in restored where !placed.contains(p.id) {
@@ -138,17 +142,38 @@ final class Project {
 
     func piece(_ id: UUID) -> Piece? { pieces[id] }
 
+    /// Every piece on a sheet, disabled ones included: what packing sees.
     func batch(_ sheet: Int) -> Batch {
-        sheets[sheet].compactMap { item in
+        placements(sheets[sheet])
+    }
+
+    /// The pieces of a sheet that are cut: what is exported and checked.
+    func enabledBatch(_ sheet: Int) -> Batch {
+        placements(sheets[sheet].filter { !$0.disabled })
+    }
+
+    private func placements(_ items: [SheetItem]) -> Batch {
+        items.compactMap { item in
             pieces[item.id].map { Placement(piece: $0, offset: item.offset) }
         }
     }
 
-    /// Layout problems per piece on a sheet.
+    func isDisabled(_ id: UUID) -> Bool { item(id)?.disabled ?? false }
+
+    var disabledCount: Int { sheets.joined().filter(\.disabled).count }
+
+    /// Whether a sheet has anything to cut.
+    func hasEnabledPieces(onSheet sheet: Int) -> Bool {
+        sheets.indices.contains(sheet) && sheets[sheet].contains { !$0.disabled }
+    }
+
+    /// Layout problems per piece on a sheet. Disabled pieces are not cut, so
+    /// they are not checked, and pieces near them are not flagged.
     func issues(onSheet sheet: Int) -> [UUID: PlacementIssues] {
         guard sheets.indices.contains(sheet) else { return [:] }
-        let found = LayoutCheck.issues(in: batch(sheet), width: width, height: height, spacing: spacing)
-        return Dictionary(uniqueKeysWithValues: zip(sheets[sheet].map(\.id), found))
+        let enabled = sheets[sheet].filter { !$0.disabled }
+        let found = LayoutCheck.issues(in: enabledBatch(sheet), width: width, height: height, spacing: spacing)
+        return Dictionary(uniqueKeysWithValues: zip(enabled.map(\.id), found))
     }
 
     var problemCount: Int {
@@ -290,11 +315,15 @@ final class Project {
     }
 
     private func apply(_ result: PackResult) {
+        let disabled = Set(sheets.joined().filter(\.disabled).map(\.id))
         for placement in result.batches.joined() { store(placement.piece) }
-        sheets = result.batches.map { $0.map { SheetItem(id: $0.piece.id, offset: $0.offset) } }
+        sheets = result.batches.map {
+            $0.map { SheetItem(id: $0.piece.id, offset: $0.offset, disabled: disabled.contains($0.piece.id)) }
+        }
         // Pieces too big for the work area get a sheet of their own and stay flagged.
         for p in result.unplaced {
-            sheets.append([SheetItem(id: p.id, offset: Point(x: -p.box.minX, y: -p.box.minY))])
+            sheets.append([SheetItem(id: p.id, offset: Point(x: -p.box.minX, y: -p.box.minY),
+                                     disabled: disabled.contains(p.id))])
         }
         sheets.removeAll { $0.isEmpty }
     }
@@ -302,6 +331,17 @@ final class Project {
     func select(_ id: UUID?) {
         selection = id
         if let id, let s = sheetIndex(of: id) { currentSheet = s }
+    }
+
+    /// Leaves a piece out of exported and sent files, or puts it back.
+    func setDisabled(_ id: UUID, _ disabled: Bool) {
+        let before = snapshot(); defer { recordUndo(before) }
+        guard let s = sheetIndex(of: id), let i = sheets[s].firstIndex(where: { $0.id == id }) else { return }
+        sheets[s][i].disabled = disabled
+    }
+
+    func toggleDisabled(_ id: UUID) {
+        setDisabled(id, !isDisabled(id))
     }
 
     func setOffset(_ id: UUID, _ offset: Point) {
@@ -371,6 +411,7 @@ final class Project {
     func move(_ id: UUID, toSheet target: Int) {
         let before = snapshot(); defer { recordUndo(before) }
         guard let from = sheetIndex(of: id), target != from, let p = pieces[id] else { return }
+        let disabled = isDisabled(id)
         sheets[from].removeAll { $0.id == id }
         if target >= sheets.count { sheets.append([]) }
         let result = Packer.place([p], into: [batch(target)], width: width, height: height,
@@ -382,24 +423,37 @@ final class Project {
         } else {
             offset = Point(x: -p.box.minX, y: -p.box.minY)
         }
-        sheets[target].append(SheetItem(id: id, offset: offset))
+        sheets[target].append(SheetItem(id: id, offset: offset, disabled: disabled))
         sheets.removeAll { $0.isEmpty }
         select(id)
     }
 
+    /// Sheets with something to cut; sheets whose pieces are all disabled get no file.
+    var exportedSheets: [Int] { sheets.indices.filter(hasEnabledPieces(onSheet:)) }
+
+    /// Writes `combined_N.gcode` for every sheet with enabled pieces, N being the
+    /// sheet's number, so files keep matching the sheets on screen.
     func export(to directory: URL) throws -> [URL] {
-        try Combiner.write(sheets.indices.map(batch), safeZ: safeZ,
-                           rapidAbove: rapidTravel ? rapidHeight : nil, to: directory)
+        try exportedSheets.map { s in
+            let url = directory.appendingPathComponent(Combiner.fileName(forBatch: s + 1))
+            try render(sheet: s).write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
     }
 
-    /// The combined program for one sheet, as `export` writes it.
+    /// The combined program for one sheet, as `export` writes it: its enabled pieces only.
     func render(sheet: Int) -> String {
-        Combiner.render(batch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? rapidHeight : nil,
-                        number: sheet + 1, total: sheets.count)
+        Combiner.render(enabledBatch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? rapidHeight : nil,
+                        endCode: Self.endCode, number: sheet + 1, total: sheets.count)
     }
+
+    /// UserDefaults key of the G-code added at the end of every combined file
+    /// (Settings ▸ G-code); read when a file is written.
+    static let endCodeKey = "endGCode"
+    static var endCode: String { UserDefaults.standard.string(forKey: endCodeKey) ?? "" }
 
     func existingOutputs(in directory: URL) -> [String] {
-        sheets.indices.map { Combiner.fileName(forBatch: $0 + 1) }.filter {
+        exportedSheets.map { Combiner.fileName(forBatch: $0 + 1) }.filter {
             FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
         }
     }

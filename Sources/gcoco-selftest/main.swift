@@ -234,8 +234,60 @@ test("Combiner/SinglePiece") {
     check(out.contains("G0 X5.000 Y8.000"), "origin move not offset:\n\(out)")
     check(out.contains("G1 X15.000 Y18.000 F500.000"), "G1 not offset:\n\(out)")
     check(out.components(separatedBy: "M2").count - 1 == 1, "M2 should appear once:\n\(out)")
-    check(out.contains("G0 Z3.000"), "no safe-Z lift:\n\(out)")
+    // The program never sets Z, so travel is at safe Z, before the first XY move.
+    check(out.contains("G90\nG0 Z3.000\n"), "no lift to safe Z first:\n\(out)")
     check(out.hasSuffix("G0 Z3.000\nG0 X0 Y0\nM2\n"), "wrong footer:\n\(out)")
+    check(!out.contains("G53"), "machine coordinates used:\n\(out)")
+}
+
+test("Combiner/ClearanceBetweenPieces") {
+    // XY travel between pieces happens at the highest Z any program uses
+    // (here b's Z20), never lower than safe Z, and never in machine coordinates:
+    // machine Z0 is not the top on a machine without homing.
+    let a = try placed("G0 X0 Y0 Z15\nG1 Z-1 F300\nG1 X10 Y10\nG0 Z15\n", "a", 0, 0)
+    let b = try placed("G0 X0 Y0 Z20\nG1 Z-1 F300\nG1 X10 Y10\nG0 Z15\n", "b", 20, 0)
+    let out = Combiner.render([a, b], safeZ: 3, number: 1, total: 1)
+        .split(separator: "\n").map(String.init).filter { !$0.isEmpty && !$0.hasPrefix(";") }
+    let want = [
+        "G21", "G90", "G0 Z20.000",
+        "G0 X0.000 Y0.000",
+        "G0 X0.000 Y0.000 Z15.000", "G1 Z-1.000 F300.000", "G1 X10.000 Y10.000", "G0 Z15.000",
+        "G0 Z20.000",
+        "G0 X20.000 Y0.000",
+        "G0 X20.000 Y0.000 Z20.000", "G1 Z-1.000 F300.000", "G1 X30.000 Y10.000", "G0 Z15.000",
+        "G0 Z20.000", "G0 X0 Y0", "M2",
+    ]
+    check(out == want, "got:\n\(out.joined(separator: "\n"))")
+    // A high safe Z wins over lower programs.
+    check(Combiner.render([a], safeZ: 30, number: 1, total: 1).contains("G90\nG0 Z30.000\n"), "safe Z not used")
+}
+
+test("Combiner/EndCode") {
+    let p = try placed("G0 X0 Y0\nG1 X10 Y10 F500\n", "a", 0, 0)
+    let out = Combiner.render([p], safeZ: 3, endCode: "\nM5\r\nG53 G0 X-5 Y-5\n\n", number: 1, total: 1)
+    check(out.hasSuffix("G0 Z3.000\nG0 X0 Y0\n; end G-code\nM5\nG53 G0 X-5 Y-5\nM2\n"), "end code:\n\(out)")
+    check(!Combiner.render([p], safeZ: 3, endCode: " \n", number: 1, total: 1).contains("; end G-code"), "empty end code written")
+}
+
+test("Combiner/SpindleKeepsRunning") {
+    // The M5 that ends a program is left out when the next piece uses the same
+    // tool; the last piece's M5, and one before a different tool, stay.
+    let program = { (t: Int) in "T\(t)\nS10000 M3\nG0 X0 Y0 Z15\nG1 Z-1 F300\nG1 X10 Y10\nG0 Z15\nM5\n" }
+    let a = try placed(program(1), "a", 0, 0)
+    let b = try placed(program(1), "b", 20, 0)
+    let c = try placed(program(2), "c", 40, 0)
+    let out = Combiner.render([a, b, c], safeZ: 3, number: 1, total: 1)
+    let stops = out.split(separator: "\n").filter { $0 == "M5" }.count
+    check(stops == 2, "expected M5 only before the tool change and at the end:\n\(out)")
+    check(out.contains("; M5 left out: the spindle keeps running into the next piece\n"), "no note:\n\(out)")
+    check(out.hasSuffix("G0 Z15.000\nM5\n\nG0 Z15.000\nG0 X0 Y0\nM2\n"), "last M5 missing:\n\(out)")
+    // An M5 followed by M3 later in the program is not its final stop; M5 with other words is kept.
+    let stop = { (text: String) in Combiner.finalSpindleStop(try Parser.parse(text: text, name: "x")) }
+    let restarted = try stop("G1 X1\nM3\nM5\nM3\nG1 X1\n"), combined = try stop("G1 X1\nM3\nM5 M9\n")
+    let commented = try stop("M3\nm05 (stop)\nG0 X1 Z5\n")
+    check(restarted == nil, "restarted spindle")
+    check(combined == nil, "M5 with other words")
+    check(commented == 1, "lower case with comment")
 }
 
 test("Combiner/TransformLine") {
@@ -474,12 +526,31 @@ test("SavedLayout/RoundTrip") {
     let (pieces, sheets) = try decoded.restore()
     check(pieces.map(\.id) == [a.id, b.id], "ids \(pieces.map(\.id))")
     check(pieces.map(\.name) == ["a.nc", "b.nc"], "names \(pieces.map(\.name))")
+    check(pieces.map(\.topZ) == [a.topZ, b.topZ] && b.topZ == -1, "clearance heights \(pieces.map(\.topZ))")
     check(pieces[0].lines == a.lines && pieces[1].lines == b.lines, "lines changed")
     check(pieces[0].rotation == .ccw90 && pieces[1].rotation == .none, "rotation \(pieces.map(\.rotation))")
     check(near(pieces[0].box, a.box), "box \(pieces[0].box) vs \(a.box)")
     check(pieces[0].segments.count == a.segments.count, "segments \(pieces[0].segments.count) vs \(a.segments.count)")
     check(sheets.map { $0.map(\.id) } == [[a.id], [b.id]], "sheets \(sheets.map { $0.map(\.id) })")
     check(sheets[0][0].offset == Point(x: 12.5, y: 7), "offset \(sheets[0][0].offset)")
+}
+
+test("SavedLayout/DisabledPieces") {
+    // Disabled pieces survive a round trip; a layout without the key (saved by
+    // an older version) restores with every piece enabled, and none are written
+    // when nothing is disabled.
+    let a = try Parser.parse(text: sampleProgram, name: "a.nc")
+    let b = try Parser.parse(text: "G0 X0 Y0\nG1 Z-1\nG1 X30 Y10\n", name: "b.nc")
+    let sheets = [[(id: a.id, offset: Point.zero), (id: b.id, offset: Point(x: 50, y: 0))]]
+    let layout = SavedLayout(pieces: [a, b], sheets: sheets, currentSheet: 0, disabled: [b.id])
+    let decoded = try JSONDecoder().decode(SavedLayout.self, from: JSONEncoder().encode(layout))
+    check(decoded.disabledIDs == [b.id], "disabled \(decoded.disabledIDs)")
+
+    let plain = SavedLayout(pieces: [a, b], sheets: sheets, currentSheet: 0)
+    let json = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+    check(!json.contains("disabled"), "nothing disabled, yet written: \(json)")
+    let old = try JSONDecoder().decode(SavedLayout.self, from: Data(json.utf8))
+    check(old.disabledIDs.isEmpty, "old layout has disabled pieces")
 }
 
 test("SavedLayout/NewerVersionRefused") {

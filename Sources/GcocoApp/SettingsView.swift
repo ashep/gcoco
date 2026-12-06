@@ -7,10 +7,39 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
+            GCodeSettingsView()
+                .tabItem { Label("G-code", systemImage: "doc.plaintext") }
             CNCjsSettingsView(settings: cncjs)
                 .tabItem { Label("CNCjs", systemImage: "network") }
         }
         .frame(width: 480)
+    }
+}
+
+/// G-code added to every combined file. Saved as it is typed.
+struct GCodeSettingsView: View {
+    @AppStorage(Project.endCodeKey) private var endCode = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $endCode)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .frame(height: 140)
+                    .labelsHidden()
+            } header: {
+                Text("End of file")
+            } footer: {
+                Text("Added to the end of every exported or sent file, after the tool has gone up to the clearance height and back to X0 Y0, before the final M2. For example M5 to stop the spindle, or a move to park the machine.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -49,6 +78,8 @@ struct CNCjsSettingsView: View {
             } footer: {
                 Text("The CNCjs web address. Leave Machine port empty to use the machine connected in CNCjs; set it, as CNCjs shows it (e.g. /dev/ttyUSB0), only if CNCjs has several.")
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 TextField("User", text: $draft.user, prompt: Text("Optional"))
@@ -56,6 +87,8 @@ struct CNCjsSettingsView: View {
             } footer: {
                 Text("Only needed if CNCjs has user accounts. The password is kept in the Keychain.")
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section {
                 HStack {
