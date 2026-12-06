@@ -66,8 +66,9 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
   File menu.
 
 Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches.
-**GcoCo ▸ Settings… ▸ G-code** (⌘,) holds G-code added to the end of every exported or sent file, before the
-final `M2`: for example `M5` to stop the spindle, or a move that parks the machine. **Save
+**GcoCo ▸ Settings… ▸ G-code** (⌘,) holds G-code added to every exported or sent file: at the start, before the
+first move (for example `G53 G0 Z0`, which raises the tool to the top of travel on a homed machine), and at the
+end, before the final `M2` (for example `M5` to stop the spindle, or a move that parks the machine). **Save
 Layout** (⌘S) keeps the pieces and their positions until the next launch; quitting or closing the window with
 unsaved changes offers to save them.
 
@@ -146,6 +147,7 @@ gcoco [flags] file1.gcode file2.gcode ...
 | `--rotate`     | off      | Allow turning pieces 90° to pack better      |
 | `--rapid-above`| off      | Write G1 travel at or above this Z as G0 (mm) |
 | `--fill`       | `right`  | Fill rows along X first (`right`) or columns along Y (`up`) |
+| `--start-gcode`| none     | File with G-code added to the start of every output file, before the first move |
 | `--end-gcode`  | none     | File with G-code added to the end of every output file, before `M2` |
 
 ### Example
@@ -174,6 +176,7 @@ area (plus spacing) is reported as an error.
 Each combined file:
 
 - Sets absolute mode (`G90`) and mm units (`G21`)
+- Then your start G-code if set (Settings ▸ G-code or `--start-gcode`)
 - Moves the tool to the clearance height (safe Z or the programs' highest Z) at the start, between pieces and at
   the end
 - Leaves out the `M5` at the end of a piece when the next piece uses the same tool

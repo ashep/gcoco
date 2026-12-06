@@ -18,15 +18,30 @@ struct SettingsView: View {
 
 /// G-code added to every combined file. Saved as it is typed.
 struct GCodeSettingsView: View {
+    @AppStorage(Project.startCodeKey) private var startCode = ""
     @AppStorage(Project.endCodeKey) private var endCode = ""
 
     var body: some View {
         Form {
             Section {
+                TextEditor(text: $startCode)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .frame(height: 80)
+                    .labelsHidden()
+            } header: {
+                Text("Start of file")
+            } footer: {
+                Text("Added at the start of every exported or sent file, after G21 and G90, before the tool goes up to the clearance height. For example G53 G0 Z0 to raise it to the top of travel first on a homed machine.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
                 TextEditor(text: $endCode)
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
-                    .frame(height: 140)
+                    .frame(height: 80)
                     .labelsHidden()
             } header: {
                 Text("End of file")

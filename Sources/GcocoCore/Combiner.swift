@@ -17,13 +17,14 @@ public enum Combiner {
     }
 
     /// Writes one combined file per batch into `directory` and returns their URLs.
-    /// See `render` for `rapidAbove` and `endCode`.
+    /// See `render` for `rapidAbove`, `startCode` and `endCode`.
     @discardableResult
-    public static func write(_ batches: [Batch], safeZ: Double, rapidAbove: Double? = nil, endCode: String = "",
+    public static func write(_ batches: [Batch], safeZ: Double, rapidAbove: Double? = nil,
+                             startCode: String = "", endCode: String = "",
                              to directory: URL, date: Date = Date()) throws -> [URL] {
         try batches.enumerated().map { i, batch in
             let url = directory.appendingPathComponent(fileName(forBatch: i + 1))
-            let text = render(batch, safeZ: safeZ, rapidAbove: rapidAbove, endCode: endCode,
+            let text = render(batch, safeZ: safeZ, rapidAbove: rapidAbove, startCode: startCode, endCode: endCode,
                               number: i + 1, total: batches.count, date: date)
             try text.write(to: url, atomically: true, encoding: .utf8)
             return url
@@ -36,9 +37,12 @@ public enum Combiner {
     /// written as G0. CAM tools like Fusion for Personal Use slow travel down to
     /// the cutting feed rate this way. Without it, input lines are kept as they are.
     ///
-    /// `endCode` (the user's own G-code, e.g. spindle off or a parking move) is
-    /// written as it is after the return to X0 Y0, before the final M2.
-    public static func render(_ batch: Batch, safeZ: Double, rapidAbove: Double? = nil, endCode: String = "",
+    /// `startCode` and `endCode` are the user's own G-code, written as they are:
+    /// `startCode` after G21/G90 and before the first move (e.g. `G53 G0 Z0` to
+    /// go to the top of travel on a homed machine), `endCode` after the return
+    /// to X0 Y0, before the final M2 (e.g. spindle off or a parking move).
+    public static func render(_ batch: Batch, safeZ: Double, rapidAbove: Double? = nil,
+                              startCode: String = "", endCode: String = "",
                               number: Int, total: Int, date: Date = Date()) -> String {
         let stamp = ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: .withInternetDateTime)
         var out = ""
@@ -51,6 +55,11 @@ public enum Combiner {
         emit("; generated: \(stamp)")
         emit("G21")
         emit("G90")
+        let start = userLines(startCode)
+        if !start.isEmpty {
+            emit("; start G-code")
+            start.forEach(emit)
+        }
         // Every XY move between pieces happens at the clearance height: safe
         // Z, or higher if a program itself goes higher (its CAM clearance,
         // e.g. Z15 from Fusion), so travel never comes lower than any program
@@ -89,13 +98,18 @@ public enum Combiner {
         emit("")
         emit(clearance)
         emit("G0 X0 Y0")
-        let end = Lexer.lines(of: endCode.trimmingCharacters(in: .whitespacesAndNewlines))
+        let end = userLines(endCode)
         if !end.isEmpty {
             emit("; end G-code")
             end.forEach(emit)
         }
         emit("M2")
         return out
+    }
+
+    /// The user's start or end G-code as lines, without leading and trailing blank lines.
+    static func userLines(_ code: String) -> [String] {
+        Lexer.lines(of: code.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Words of a line in upper case, without comments.

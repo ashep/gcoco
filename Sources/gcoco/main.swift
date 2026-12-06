@@ -15,6 +15,8 @@ let usage = """
                        or "up" (columns along Y) first
       --rapid-above N  Write G1 moves at or above Z=N as G0 (speeds up CAM
                        output with slowed-down travel, e.g. Fusion for Personal Use)
+      --start-gcode F  Add the G-code in file F to the start of every output
+                       file, before the first move (e.g. G53 G0 Z0)
       --end-gcode F    Add the G-code in file F to the end of every output file,
                        before the final M2
     """
@@ -29,6 +31,7 @@ func fail(_ message: String, showUsage: Bool = false) -> Never {
 // stops at the first non-flag argument or "--".
 var numbers: [String: Double] = ["width": 0, "height": 0, "safe-z": 5, "spacing": 1]
 var outDir = "."
+var startCodeFile: String?
 var endCodeFile: String?
 var rotate = false
 var rapidAbove: Double?
@@ -57,7 +60,7 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
         }
         continue
     }
-    guard ["output-dir", "rapid-above", "fill", "end-gcode"].contains(name) || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
+    guard ["output-dir", "rapid-above", "fill", "start-gcode", "end-gcode"].contains(name) || numbers[name] != nil else { fail("unknown flag: -\(name)", showUsage: true) }
     if value == nil {
         guard let next = args.first else { fail("flag needs an argument: -\(name)", showUsage: true) }
         value = next
@@ -65,6 +68,8 @@ while let arg = args.first, arg.hasPrefix("-"), arg != "-" {
     }
     if name == "output-dir" {
         outDir = value!
+    } else if name == "start-gcode" {
+        startCodeFile = value!
     } else if name == "end-gcode" {
         endCodeFile = value!
     } else if name == "fill" {
@@ -90,14 +95,16 @@ if files.isEmpty {
     fail("at least one G-code file is required", showUsage: true)
 }
 
-var endCode = ""
-if let endCodeFile {
+func readCode(_ path: String?) -> String {
+    guard let path else { return "" }
     do {
-        endCode = try String(contentsOfFile: endCodeFile, encoding: .utf8)
+        return try String(contentsOfFile: path, encoding: .utf8)
     } catch {
-        fail("read \(endCodeFile): \(error.localizedDescription)")
+        fail("read \(path): \(error.localizedDescription)")
     }
 }
+let startCode = readCode(startCodeFile)
+let endCode = readCode(endCodeFile)
 
 var pieces: [Piece] = []
 for file in files {
@@ -134,7 +141,7 @@ let batches = result.batches.map { batch in
     }
 }
 do {
-    try Combiner.write(batches, safeZ: safeZ, rapidAbove: rapidAbove, endCode: endCode, to: URL(fileURLWithPath: outDir))
+    try Combiner.write(batches, safeZ: safeZ, rapidAbove: rapidAbove, startCode: startCode, endCode: endCode, to: URL(fileURLWithPath: outDir))
 } catch {
     fail("write: \(error.localizedDescription)")
 }

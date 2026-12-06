@@ -269,6 +269,14 @@ test("Combiner/EndCode") {
     check(!Combiner.render([p], safeZ: 3, endCode: " \n", number: 1, total: 1).contains("; end G-code"), "empty end code written")
 }
 
+test("Combiner/StartCode") {
+    // Start code goes after G21/G90 and before the lift to the clearance height.
+    let p = try placed("G0 X0 Y0\nG1 X10 Y10 F500\n", "a", 0, 0)
+    let out = Combiner.render([p], safeZ: 3, startCode: "\nG53 G0 Z0\r\n\n", number: 1, total: 1)
+    check(out.contains("G21\nG90\n; start G-code\nG53 G0 Z0\nG0 Z3.000\n"), "start code:\n\(out)")
+    check(!Combiner.render([p], safeZ: 3, startCode: " \n", number: 1, total: 1).contains("; start G-code"), "empty start code written")
+}
+
 test("Combiner/SpindleKeepsRunning") {
     // The M5 that ends a program is left out when the next piece uses the same
     // tool; the last piece's M5, and one before a different tool, stay.

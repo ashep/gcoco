@@ -444,11 +444,13 @@ final class Project {
     /// The combined program for one sheet, as `export` writes it: its enabled pieces only.
     func render(sheet: Int) -> String {
         Combiner.render(enabledBatch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? rapidHeight : nil,
-                        endCode: Self.endCode, number: sheet + 1, total: sheets.count)
+                        startCode: Self.startCode, endCode: Self.endCode, number: sheet + 1, total: sheets.count)
     }
 
     /// UserDefaults key of the G-code added at the end of every combined file
     /// (Settings ▸ G-code); read when a file is written.
+    static let startCodeKey = "startGCode"
+    static var startCode: String { UserDefaults.standard.string(forKey: startCodeKey) ?? "" }
     static let endCodeKey = "endGCode"
     static var endCode: String { UserDefaults.standard.string(forKey: endCodeKey) ?? "" }
 
