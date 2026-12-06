@@ -94,19 +94,22 @@ public enum Packer {
         var batch: Batch = []
         var leftover: [Piece] = []
         for original in pieces {
-            let turned = rotate && original.box.width != original.box.height
-                ? [original, original.rotated(by: .ccw90)] : [original]
-            var best: (piece: Piece, index: Int, score: Score)?
-            for p in turned {
-                if let fit = bestFit(free, p.box.width + spacing, p.box.height + spacing, direction),
+            // Orientations are compared by box only: turning the toolpath of a
+            // piece with many curves is costly, so only the winner is turned.
+            let turns: [Rotation] = rotate && original.box.width != original.box.height ? [.none, .ccw90] : [.none]
+            var best: (turn: Rotation, index: Int, score: Score)?
+            for turn in turns {
+                let box = turn.apply(original.box)
+                if let fit = bestFit(free, box.width + spacing, box.height + spacing, direction),
                    best.map({ fit.score < $0.score }) ?? true {
-                    best = (p, fit.index, fit.score)
+                    best = (turn, fit.index, fit.score)
                 }
             }
-            guard let (p, idx, _) = best else {
+            guard let (turn, idx, _) = best else {
                 leftover.append(original)
                 continue
             }
+            let p = original.rotated(by: turn)
             let f = free[idx]
             batch.append(Placement(piece: p, offset: Point(x: f.x - p.box.minX, y: f.y - p.box.minY)))
             free = cut(free, by: Rect(x: f.x, y: f.y, w: p.box.width + spacing, h: p.box.height + spacing))

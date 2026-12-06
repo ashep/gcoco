@@ -150,6 +150,9 @@ struct Sidebar: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SettingsPanel(project: project)
         }
+        // Opaque instead of the translucent sidebar material.
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     @ViewBuilder private func menu(for id: UUID, sheet: Int) -> some View {
@@ -252,7 +255,7 @@ struct SettingsPanel: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
         }
-        .background(.bar)
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private func field(_ title: String, _ value: Binding<Double>) -> some View {

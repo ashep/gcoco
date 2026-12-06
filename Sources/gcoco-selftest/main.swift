@@ -106,6 +106,19 @@ test("Parser/NoMoves") {
     }
 }
 
+test("Parser/RejectsBinaryFiles") {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".3mf")
+    defer { try? FileManager.default.removeItem(at: url) }
+    // A zip header followed by bytes that read as axis words in Latin-1.
+    try Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00] + Array("\nX10 Y20\nX30 Y5\n".utf8)).write(to: url)
+    do {
+        _ = try Parser.parse(fileAt: url)
+        check(false, "binary file was accepted")
+    } catch let e as ParseError {
+        check(e == .notText, "wrong error \(e)")
+    }
+}
+
 test("Parser/Files") {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -290,6 +303,16 @@ test("Combiner/RotatedLines") {
     var state = Combiner.ToolState(position: Point(x: 10, y: 0))
     let arc = Combiner.transform("G3 X0 Y10 I-10 J0", by: .zero, rotation: .ccw90, state: &state)
     check(arc == "G3 X-10.000 Y0.000 I0.000 J-10.000", "arc: \(arc ?? "nil")")
+}
+
+test("Piece/RotationKeepsSourceSegments") {
+    // Turning keeps the toolpath as read (the app rotates it when drawing);
+    // `segments` applies the rotation.
+    let base = try Parser.parse(text: sampleProgram, name: "s")
+    let turned = base.rotated(by: .ccw90).rotated(by: .ccw180)
+    check(turned.rotation == .ccw270, "rotation \(turned.rotation)")
+    check(turned.sourceSegments.map(\.to) == base.sourceSegments.map(\.to), "source segments changed")
+    check(turned.segments.map(\.to) == base.segments.map { Rotation.ccw270.apply($0.to) }, "segments not rotated")
 }
 
 test("Combiner/RotatedOutputMatchesPreview") {

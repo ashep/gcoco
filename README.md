@@ -33,7 +33,8 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
 
 - Drop G-code files onto the window (or the Dock icon, or use **Add Files…**). Pieces are placed into free space
   automatically and drawn with their cutting toolpaths. Travel moves are not shown: rapids, and feed moves that stay above the
-  stock (Z > 0), which is how Fusion for Personal Use writes travel.
+  stock (Z > 0), which is how Fusion for Personal Use writes travel. Files that are not G-code text, such as 3MF or
+  STL models, are refused.
 - Drag pieces with the mouse (the corner snaps to the **Snap** grid, 5 mm by default; hold ⌥ to move in 0.1 mm steps), nudge them with the arrow keys (1 mm, Shift for 10 mm), or type the X/Y of the
   selected piece's corner in the status bar.
 - Turn the selected piece 90° with **⌘R** (clockwise), **⌥⌘R** or **R** (counter-clockwise), the **Rotate** toolbar

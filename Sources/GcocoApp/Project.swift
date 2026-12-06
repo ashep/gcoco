@@ -46,6 +46,9 @@ final class Project {
     private(set) var colorSlots: [UUID: Int] = [:]
     @ObservationIgnored private var nextColorSlot = 0
     @ObservationIgnored private var pathCache: [UUID: Toolpath] = [:]
+    @ObservationIgnored private var pathsBuilding: Set<UUID> = []
+    /// Counts toolpaths built in the background, so the canvas redraws when one is ready.
+    private(set) var builtPaths = 0
 
     init() {
         let d = UserDefaults.standard
@@ -156,12 +159,21 @@ final class Project {
         issues(onSheet: sheet).values.filter { !$0.isEmpty }.count
     }
 
+    /// The piece's toolpath for drawing, or nil while it is being built off the
+    /// main thread (files with many curves take a while); `builtPaths` changes
+    /// when it is ready. Rotation is not built in: the canvas applies it.
     func toolpath(for id: UUID) -> Toolpath? {
+        _ = builtPaths
         if let cached = pathCache[id] { return cached }
-        guard let piece = pieces[id] else { return nil }
-        let t = Toolpath(piece)
-        pathCache[id] = t
-        return t
+        guard let piece = pieces[id], !pathsBuilding.contains(id) else { return nil }
+        pathsBuilding.insert(id)
+        Task {
+            let path = await Task.detached(priority: .userInitiated) { Toolpath(piece) }.value
+            pathsBuilding.remove(id)
+            pathCache[id] = path
+            builtPaths += 1
+        }
+        return nil
     }
 
     // MARK: - Undo
@@ -210,7 +222,6 @@ final class Project {
     }
 
     private func revert(to s: Snapshot) {
-        for (id, p) in s.pieces where pieces[id]?.rotation != p.rotation { pathCache[id] = nil }
         pieces = s.pieces
         colorSlots = s.colorSlots
         pathCache = pathCache.filter { s.pieces[$0.key] != nil }
@@ -226,15 +237,7 @@ final class Project {
     func add(_ urls: [URL]) async -> [String] {
         isLoading = true
         defer { isLoading = false }
-        let results = await Task.detached(priority: .userInitiated) {
-            urls.map { url -> (Piece?, String?) in
-                do {
-                    return (try Parser.parse(fileAt: url), nil)
-                } catch {
-                    return (nil, "\(url.lastPathComponent): \(error)")
-                }
-            }
-        }.value
+        let results = await Task.detached(priority: .userInitiated) { Self.parse(urls) }.value
 
         let added = results.compactMap(\.0)
         let errors = results.compactMap(\.1)
@@ -242,6 +245,26 @@ final class Project {
         insert(added)
         recordUndo(before)
         return errors
+    }
+
+    /// Parses files in parallel; results keep the order of `urls`.
+    nonisolated private static func parse(_ urls: [URL]) -> [(Piece?, String?)] {
+        final class Results: @unchecked Sendable {
+            var items: [(Piece?, String?)]
+            let lock = NSLock()
+            init(_ n: Int) { items = Array(repeating: (nil, nil), count: n) }
+        }
+        let results = Results(urls.count)
+        DispatchQueue.concurrentPerform(iterations: urls.count) { i in
+            let result: (Piece?, String?)
+            do {
+                result = (try Parser.parse(fileAt: urls[i]), nil)
+            } catch {
+                result = (nil, "\(urls[i].lastPathComponent): \(error)")
+            }
+            results.lock.withLock { results.items[i] = result }
+        }
+        return results.items
     }
 
     private func insert(_ new: [Piece]) {
@@ -289,7 +312,6 @@ final class Project {
     /// Moves a piece so its bounding-box corner sits at `corner` in the work area.
     /// Replaces a piece with an updated version of itself (e.g. rotated).
     private func store(_ piece: Piece) {
-        if pieces[piece.id]?.rotation != piece.rotation { pathCache[piece.id] = nil }
         pieces[piece.id] = piece
         markChanged()
     }
@@ -385,17 +407,54 @@ final class Project {
 
 /// A piece's cutting moves as a SwiftUI path in the piece's own millimetre
 /// coordinates. Rapid (travel) moves are left out of the preview.
-struct Toolpath {
+struct Toolpath: Sendable {
+    /// The cutting moves in the program's own coordinates, before rotation.
     let cut: Path
+
+    /// Points closer than this (mm) to the last drawn point are left out: far
+    /// below a screen pixel, and files with many tiny arcs (each sampled at 36
+    /// points) shrink several times.
+    static let tolerance = 0.05
 
     init(_ piece: Piece) {
         var cut = Path()
-        for s in piece.segments where !s.travel {
+        let tol2 = Self.tolerance * Self.tolerance
+        var last = CGPoint.zero
+        /// A skipped point, drawn when the path breaks or ends so corners are not cut short.
+        var pending: CGPoint?
+        var started = false
+        for s in piece.sourceSegments where !s.travel {
             let from = CGPoint(x: s.from.x, y: s.from.y), to = CGPoint(x: s.to.x, y: s.to.y)
-            if cut.currentPoint != from { cut.move(to: from) }
-            cut.addLine(to: to)
+            if !started || from != (pending ?? last) {
+                if let p = pending { cut.addLine(to: p) }
+                pending = nil
+                cut.move(to: from)
+                last = from
+                started = true
+            }
+            let dx = to.x - last.x, dy = to.y - last.y
+            if dx * dx + dy * dy < tol2 {
+                pending = to
+            } else {
+                cut.addLine(to: to)
+                last = to
+                pending = nil
+            }
         }
+        if let p = pending { cut.addLine(to: p) }
         self.cut = cut
+    }
+}
+
+extension Rotation {
+    /// The same rotation as a transform, for drawing.
+    var transform: CGAffineTransform {
+        switch self {
+        case .none: return .identity
+        case .ccw90: return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        case .ccw180: return CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+        case .ccw270: return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        }
     }
 }
 

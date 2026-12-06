@@ -8,12 +8,21 @@ public struct Piece: Identifiable, Sendable {
     public var name: String
     /// Source lines as read; rotation is applied when the combined file is written.
     public let lines: [String]
-    /// How the program is rotated about its origin. `box` and `segments` already include it.
+    /// How the program is rotated about its origin. `box` and `segments` include it.
     public let rotation: Rotation
     public let box: BBox
-    /// Toolpath in the (rotated) program's own coordinates, for previews.
-    public let segments: [Segment]
+    /// Toolpath in the program's own coordinates, before rotation. Kept as read,
+    /// so turning a piece with many curves costs nothing.
+    public let sourceSegments: [Segment]
 
+    /// Toolpath in the rotated program's own coordinates, for previews and
+    /// tests. Computed on each access.
+    public var segments: [Segment] {
+        guard rotation != .none else { return sourceSegments }
+        return sourceSegments.map { Segment(from: rotation.apply($0.from), to: rotation.apply($0.to), travel: $0.travel) }
+    }
+
+    /// `box` includes `rotation`; `segments` does not (they are as read).
     public init(id: UUID = UUID(), name: String, lines: [String], rotation: Rotation = .none,
                 box: BBox, segments: [Segment]) {
         self.id = id
@@ -21,31 +30,33 @@ public struct Piece: Identifiable, Sendable {
         self.lines = lines
         self.rotation = rotation
         self.box = box
-        self.segments = segments
+        self.sourceSegments = segments
     }
 
     /// A copy of this piece with a new identity, for cutting the same part more than once.
     public func duplicate() -> Piece {
-        Piece(name: name, lines: lines, rotation: rotation, box: box, segments: segments)
+        Piece(name: name, lines: lines, rotation: rotation, box: box, segments: sourceSegments)
     }
 
     /// The same piece (same identity) turned a further `step` counter-clockwise.
     public func rotated(by step: Rotation) -> Piece {
         guard step != .none else { return self }
         return Piece(id: id, name: name, lines: lines, rotation: rotation.adding(step),
-                     box: step.apply(box),
-                     segments: segments.map { Segment(from: step.apply($0.from), to: step.apply($0.to), travel: $0.travel) })
+                     box: step.apply(box), segments: sourceSegments)
     }
 }
 
 public enum ParseError: Error, CustomStringConvertible, Equatable {
     case noXYMoves
     case unreadable(String)
+    /// The file holds binary data (a 3MF or STL model, an archive, an image), not G-code text.
+    case notText
 
     public var description: String {
         switch self {
         case .noXYMoves: return "no XY moves found"
         case .unreadable(let reason): return reason
+        case .notText: return "not a G-code file (it holds binary data, not text)"
         }
     }
 }
@@ -202,6 +213,9 @@ public enum Parser {
         } catch {
             throw ParseError.unreadable(error.localizedDescription)
         }
+        // G-code is text and never holds NUL bytes; binary files do, and read as
+        // Latin-1 their junk can look like axis words.
+        if data.contains(0) { throw ParseError.notText }
         // CAM tools sometimes write non-UTF-8 comments; fall back to Latin-1.
         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         return try parse(text: text, name: url.lastPathComponent)

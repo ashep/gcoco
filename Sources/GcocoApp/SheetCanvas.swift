@@ -53,7 +53,10 @@ struct SheetCanvas: View {
     var body: some View {
         GeometryReader { geo in
             let vp = Viewport(size: geo.size, width: project.width, height: project.height)
-            Canvas { ctx, _ in draw(&ctx, vp) }
+            let scene = scene()
+            // Drawing pieces with many curves takes a while, so it runs off the
+            // main thread, from a value snapshot of what to draw.
+            Canvas(rendersAsynchronously: true) { ctx, _ in Self.draw(&ctx, vp, scene) }
                 .contentShape(Rectangle())
                 .gesture(dragGesture(vp))
         }
@@ -146,20 +149,54 @@ struct SheetCanvas: View {
 
     // MARK: - Drawing
 
-    private func draw(_ ctx: inout GraphicsContext, _ vp: Viewport) {
-        let area = vp.rect(BBox(minX: 0, minY: 0, maxX: project.width, maxY: project.height))
-        ctx.fill(Path(area), with: .color(Color(nsColor: .textBackgroundColor)))
-        drawGrid(&ctx, vp, area)
-        ctx.stroke(Path(area), with: .color(.secondary), lineWidth: 1)
-        drawLabels(&ctx, vp, area)
+    /// What the canvas draws, taken from `project` on the main thread.
+    struct Scene {
+        struct Item {
+            var name: String
+            /// Bounding box in work-area millimetres.
+            var box: BBox
+            /// Maps the cached toolpath (program coordinates, unrotated) to work-area millimetres.
+            var transform: CGAffineTransform
+            /// Nil while it is being built: only the frame is drawn.
+            var path: Path?
+            var color: Color
+            var selected: Bool
+            var problem: Bool
+        }
+        var width: Double
+        var height: Double
+        var items: [Item]
+    }
 
+    private func scene() -> Scene {
+        // Reading it here makes the canvas redraw when a toolpath built in the background is ready.
+        _ = project.builtPaths
         let issues = project.issues(onSheet: project.currentSheet)
-        for item in drawOrder() {
-            guard let piece = project.piece(item.id), let path = project.toolpath(for: item.id) else { continue }
-            let color = Palette.color(project.colorSlots[item.id])
-            let selected = item.id == project.selection
-            let problem = !(issues[item.id] ?? []).isEmpty
-            let box = vp.rect(piece.box.offset(by: item.offset))
+        let items = drawOrder().compactMap { item -> Scene.Item? in
+            guard let piece = project.piece(item.id) else { return nil }
+            return Scene.Item(
+                name: piece.name,
+                box: piece.box.offset(by: item.offset),
+                transform: piece.rotation.transform
+                    .concatenating(CGAffineTransform(translationX: item.offset.x, y: item.offset.y)),
+                path: project.toolpath(for: item.id)?.cut,
+                color: Palette.color(project.colorSlots[item.id]),
+                selected: item.id == project.selection,
+                problem: !(issues[item.id] ?? []).isEmpty)
+        }
+        return Scene(width: project.width, height: project.height, items: items)
+    }
+
+    private static func draw(_ ctx: inout GraphicsContext, _ vp: Viewport, _ scene: Scene) {
+        let area = vp.rect(BBox(minX: 0, minY: 0, maxX: scene.width, maxY: scene.height))
+        ctx.fill(Path(area), with: .color(Color(nsColor: .textBackgroundColor)))
+        drawGrid(&ctx, vp, area, scene)
+        ctx.stroke(Path(area), with: .color(.secondary), lineWidth: 1)
+        drawLabels(&ctx, area, scene)
+
+        for item in scene.items {
+            let color = item.color, selected = item.selected, problem = item.problem
+            let box = vp.rect(item.box)
             let frame = Path(box.insetBy(dx: -0.5, dy: -0.5))
 
             if problem {
@@ -168,14 +205,17 @@ struct SheetCanvas: View {
                 ctx.fill(frame, with: .color(color.opacity(0.10)))
             }
 
-            let t = vp.transform(offset: item.offset)
-            ctx.stroke(path.cut.applying(t), with: .color(color), lineWidth: selected ? 1.6 : 1.1)
+            if let path = item.path {
+                var placed = ctx
+                placed.concatenate(item.transform.concatenating(vp.transform(offset: Point(x: 0, y: 0))))
+                placed.stroke(path, with: .color(color), lineWidth: (selected ? 1.6 : 1.1) / vp.scale)
+            }
 
             ctx.stroke(frame, with: .color(problem ? .red : color.opacity(selected ? 0.9 : 0.45)),
                        style: StrokeStyle(lineWidth: selected || problem ? 1.5 : 1, dash: selected ? [] : [4, 3]))
 
             if box.width > 48 && box.height > 18 {
-                let label = Text(piece.name).font(.caption.weight(.medium)).foregroundStyle(problem ? .red : color)
+                let label = Text(item.name).font(.caption.weight(.medium)).foregroundStyle(problem ? .red : color)
                 var clipped = ctx
                 clipped.clip(to: Path(box))
                 clipped.draw(label, at: CGPoint(x: box.minX + 4, y: box.minY + 3), anchor: .topLeading)
@@ -183,11 +223,11 @@ struct SheetCanvas: View {
         }
     }
 
-    private func drawGrid(_ ctx: inout GraphicsContext, _ vp: Viewport, _ area: CGRect) {
+    private static func drawGrid(_ ctx: inout GraphicsContext, _ vp: Viewport, _ area: CGRect, _ scene: Scene) {
         let minor: Double = 10 * vp.scale >= 6 ? 10 : 50
         var minorPath = Path(), majorPath = Path()
         var x = minor
-        while x < project.width {
+        while x < scene.width {
             let vx = vp.view(Point(x: x, y: 0)).x
             var p = x.truncatingRemainder(dividingBy: 50) == 0 ? majorPath : minorPath
             p.move(to: CGPoint(x: vx, y: area.minY))
@@ -196,7 +236,7 @@ struct SheetCanvas: View {
             x += minor
         }
         var y = minor
-        while y < project.height {
+        while y < scene.height {
             let vy = vp.view(Point(x: 0, y: y)).y
             var p = y.truncatingRemainder(dividingBy: 50) == 0 ? majorPath : minorPath
             p.move(to: CGPoint(x: area.minX, y: vy))
@@ -208,16 +248,16 @@ struct SheetCanvas: View {
         ctx.stroke(majorPath, with: .color(.secondary.opacity(0.3)), lineWidth: 0.5)
     }
 
-    private func drawLabels(_ ctx: inout GraphicsContext, _ vp: Viewport, _ area: CGRect) {
+    private static func drawLabels(_ ctx: inout GraphicsContext, _ area: CGRect, _ scene: Scene) {
         let style = Font.caption.monospacedDigit()
         ctx.draw(Text("0,0").font(style).foregroundStyle(.secondary),
                  at: CGPoint(x: area.minX - 4, y: area.maxY + 4), anchor: .topTrailing)
-        ctx.draw(Text("\(format(project.width)) mm").font(style).foregroundStyle(.secondary),
+        ctx.draw(Text("\(format(scene.width)) mm").font(style).foregroundStyle(.secondary),
                  at: CGPoint(x: area.midX, y: area.maxY + 6), anchor: .top)
         var rotated = ctx
         rotated.translateBy(x: area.minX - 6, y: area.midY)
         rotated.rotate(by: .degrees(-90))
-        rotated.draw(Text("\(format(project.height)) mm").font(style).foregroundStyle(.secondary),
+        rotated.draw(Text("\(format(scene.height)) mm").font(style).foregroundStyle(.secondary),
                      at: .zero, anchor: .bottom)
     }
 }
