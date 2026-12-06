@@ -32,7 +32,7 @@ struct GCodeSettingsView: View {
             } header: {
                 Text("Start of file")
             } footer: {
-                Text("Added at the start of every exported or sent file, after G21 and G90, before the tool goes up to the clearance height. For example G53 G0 Z0 to raise it to the top of travel first on a homed machine.")
+                Text("Added at the start of every exported or sent file, after G21 and G90, before the tool goes up to the clearance height. For example G53 G0 Z0 to raise it to the top of travel on a homed machine; when this code moves Z, the tool stays at that height until the first piece.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)

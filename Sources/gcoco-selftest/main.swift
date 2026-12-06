@@ -273,7 +273,11 @@ test("Combiner/StartCode") {
     // Start code goes after G21/G90 and before the lift to the clearance height.
     let p = try placed("G0 X0 Y0\nG1 X10 Y10 F500\n", "a", 0, 0)
     let out = Combiner.render([p], safeZ: 3, startCode: "\nG53 G0 Z0\r\n\n", number: 1, total: 1)
-    check(out.contains("G21\nG90\n; start G-code\nG53 G0 Z0\nG0 Z3.000\n"), "start code:\n\(out)")
+    // It moves Z itself, so the tool is not lowered to the clearance height after it.
+    check(out.contains("G21\nG90\n; start G-code\nG53 G0 Z0\n\n; === piece"), "start code:\n\(out)")
+    // One that does not touch Z is followed by the lift as usual; a Z in a comment does not count.
+    let spindle = Combiner.render([p], safeZ: 3, startCode: "M3 S1000 ; Z up later", number: 1, total: 1)
+    check(spindle.contains("; start G-code\nM3 S1000 ; Z up later\nG0 Z3.000\n"), "lift missing:\n\(spindle)")
     check(!Combiner.render([p], safeZ: 3, startCode: " \n", number: 1, total: 1).contains("; start G-code"), "empty start code written")
 }
 

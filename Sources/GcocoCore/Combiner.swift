@@ -68,7 +68,13 @@ public enum Combiner {
         // stock. Work coordinates, not G53: machine Z0 is the top of travel
         // only on a homed machine.
         let clearance = "G0 Z\(Lexer.format(clearanceZ(batch, safeZ: safeZ)))"
-        emit(clearance)
+        // A start code that moves Z (e.g. G53 G0 Z0, the top of travel) has put
+        // the tool where the user wants it: lowering it to the clearance height
+        // right after would undo that. The travel to the first piece then runs
+        // at that height, and the piece's program comes down itself.
+        if !start.contains(where: { words($0).contains { $0.first == "Z" } }) {
+            emit(clearance)
+        }
 
         for (j, p) in batch.enumerated() {
             emit("")

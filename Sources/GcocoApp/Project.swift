@@ -33,9 +33,8 @@ final class Project {
     var height: Double { didSet { save("height", height) } }
     var spacing: Double { didSet { save("spacing", spacing) } }
     var safeZ: Double { didSet { save("safeZ", safeZ) } }
-    /// Whether exported files turn slow travel (G1 at or above `rapidHeight`) into G0.
+    /// Whether exported files turn slow travel (G1 at or above `safeZ`) into G0.
     var rapidTravel: Bool { didSet { UserDefaults.standard.set(rapidTravel, forKey: "rapidTravel") } }
-    var rapidHeight: Double { didSet { save("rapidHeight", rapidHeight) } }
     /// Grid that a dragged piece's corner snaps to, in mm; 0 turns snapping off.
     var snap: Double { didSet { save("snap", snap) } }
     static let snapChoices: [Double] = [0, 0.1, 0.5, 1, 2, 5, 10]
@@ -60,10 +59,9 @@ final class Project {
         width = load("width", 400)
         height = load("height", 300)
         spacing = load("spacing", 1)
-        safeZ = load("safeZ", 5)
+        safeZ = load("safeZ", 15)
         allowRotation = d.object(forKey: "allowRotation") == nil ? true : d.bool(forKey: "allowRotation")
         rapidTravel = d.object(forKey: "rapidTravel") == nil ? true : d.bool(forKey: "rapidTravel")
-        rapidHeight = load("rapidHeight", 5)
         snap = load("snap", 5)
         fillDirection = d.string(forKey: "fillDirection").flatMap(FillDirection.init(rawValue:)) ?? .right
         restore()
@@ -443,7 +441,7 @@ final class Project {
 
     /// The combined program for one sheet, as `export` writes it: its enabled pieces only.
     func render(sheet: Int) -> String {
-        Combiner.render(enabledBatch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? rapidHeight : nil,
+        Combiner.render(enabledBatch(sheet), safeZ: safeZ, rapidAbove: rapidTravel ? safeZ : nil,
                         startCode: Self.startCode, endCode: Self.endCode, number: sheet + 1, total: sheets.count)
     }
 

@@ -67,7 +67,8 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
 
 Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches.
 **GcoCo ▸ Settings… ▸ G-code** (⌘,) holds G-code added to every exported or sent file: at the start, before the
-first move (for example `G53 G0 Z0`, which raises the tool to the top of travel on a homed machine), and at the
+first move (for example `G53 G0 Z0`, which raises the tool to the top of travel on a homed machine; when it moves
+Z, the tool stays there and travels to the first piece at that height), and at the
 end, before the final `M2` (for example `M5` to stop the spindle, or a move that parks the machine). **Save
 Layout** (⌘S) keeps the pieces and their positions until the next launch; quitting or closing the window with
 unsaved changes offers to save them.
@@ -95,10 +96,11 @@ while the switch still shows it allowed: turn the switch off and on.
 
 ### Fast travel
 
-Fusion for Personal Use writes travel moves as `G1` at the cutting feed rate. With **Rapid travel above Z**
-(on by default, 5 mm) or `--rapid-above 5`, exported files write `G1` moves that stay at or above that height as
+Fusion for Personal Use writes travel moves as `G1` at the cutting feed rate. With **Rapid travel above safe Z**
+(on by default; it uses the **Safe Z** setting) or `--rapid-above 5`, exported files write `G1` moves that stay at
+or above that height as
 `G0`, and split vertical moves that cross it: rapid down to the height, then feed into the stock, and the reverse
-on the way up. Cutting moves are never changed. `G0` moves at full speed in a straight line, so raise the height
+on the way up. Cutting moves are never changed. `G0` moves at full speed in a straight line, so raise safe Z
 if clamps stick up above the stock.
 
 ## Installation
@@ -141,7 +143,7 @@ gcoco [flags] file1.gcode file2.gcode ...
 |----------------|----------|----------------------------------------------|
 | `--width`      | required | Working area width in mm                     |
 | `--height`     | required | Working area height in mm                    |
-| `--safe-z`     | `5`      | Lowest Z for travel between pieces (mm); higher if a program goes higher |
+| `--safe-z`     | `15`     | Lowest Z for travel between pieces (mm); higher if a program goes higher |
 | `--spacing`    | `1`      | Minimum gap between pieces (mm)              |
 | `--output-dir` | `.`      | Directory for output files                   |
 | `--rotate`     | off      | Allow turning pieces 90° to pack better      |
@@ -153,7 +155,7 @@ gcoco [flags] file1.gcode file2.gcode ...
 ### Example
 
 ```bash
-gcoco --width 400 --height 300 --safe-z 5 --spacing 3 --output-dir ./out *.nc
+gcoco --width 400 --height 300 --safe-z 15 --spacing 3 --output-dir ./out *.nc
 ```
 
 Output:
@@ -177,7 +179,7 @@ Each combined file:
 
 - Sets absolute mode (`G90`) and mm units (`G21`)
 - Then your start G-code if set (Settings ▸ G-code or `--start-gcode`)
-- Moves the tool to the clearance height (safe Z or the programs' highest Z) at the start, between pieces and at
+- Moves the tool to the clearance height (at the start only if your start G-code does not move Z itself) (safe Z or the programs' highest Z) at the start, between pieces and at
   the end
 - Leaves out the `M5` at the end of a piece when the next piece uses the same tool
 - Returns to origin (`G0 X0 Y0`), then your end G-code if set (Settings ▸ G-code or `--end-gcode`), and ends

@@ -6,7 +6,7 @@ let usage = """
 
       --width N        Working area width in mm (required)
       --height N       Working area height in mm (required)
-      --safe-z N       Lowest Z for travel between pieces (default 5); higher if
+      --safe-z N       Lowest Z for travel between pieces (default 15); higher if
                        a program goes higher
       --spacing N      Minimum spacing between pieces in mm (default 1)
       --output-dir D   Directory for output files (default .)
@@ -29,7 +29,7 @@ func fail(_ message: String, showUsage: Bool = false) -> Never {
 
 // Flags accept "-name value", "--name value" and "--name=value"; flag parsing
 // stops at the first non-flag argument or "--".
-var numbers: [String: Double] = ["width": 0, "height": 0, "safe-z": 5, "spacing": 1]
+var numbers: [String: Double] = ["width": 0, "height": 0, "safe-z": 15, "spacing": 1]
 var outDir = "."
 var startCodeFile: String?
 var endCodeFile: String?

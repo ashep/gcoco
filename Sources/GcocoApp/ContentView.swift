@@ -241,15 +241,6 @@ struct SettingsPanel: View {
             }
             .padding(.horizontal, 12)
             HStack(spacing: 6) {
-                Toggle("Rapid travel above Z", isOn: $project.rapidTravel)
-                NumberField(value: $project.rapidHeight, fractionDigits: 2)
-                    .frame(width: 44)
-                    .disabled(!project.rapidTravel)
-                Text("mm").foregroundStyle(.secondary)
-            }
-            .help("On export, slow G1 travel that stays at or above this height is written as fast G0. Fusion for Personal Use slows travel down to the cutting feed rate. Raise it if clamps stick up above the stock.")
-            .padding(.horizontal, 12)
-            HStack(spacing: 6) {
                 Text("Fill sheets").foregroundStyle(.secondary)
                 Picker("Fill sheets", selection: $project.fillDirection) {
                     Label("Right", systemImage: "arrow.right").tag(FillDirection.right)
@@ -261,6 +252,9 @@ struct SettingsPanel: View {
             }
             .help("Right: Auto Arrange and new files fill rows from the bottom left, leaving spare stock along the top. Up: they fill columns, leaving spare stock on the right.")
             .padding(.horizontal, 12)
+            Toggle("Rapid travel above safe Z", isOn: $project.rapidTravel)
+                .help("On export, slow G1 travel that stays at or above Safe Z is written as fast G0. Fusion for Personal Use slows travel down to the cutting feed rate. Raise Safe Z if clamps stick up above the stock.")
+                .padding(.horizontal, 12)
             Toggle("Rotate pieces when arranging", isOn: $project.allowRotation)
                 .help("Auto Arrange and newly added files may turn pieces 90° to fit more on a sheet")
                 .padding(.horizontal, 12)
