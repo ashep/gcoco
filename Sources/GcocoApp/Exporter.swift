@@ -77,6 +77,8 @@ final class Exporter {
               confirm(problems: project.problemCount(onSheet: sheet), action: "Send Anyway") else { return }
 
         let name = Combiner.fileName(forBatch: sheet + 1)
+        // Rendered now: another project may be opened while CNCjs answers.
+        let gcode = project.render(sheet: sheet)
         var values = cncjs.values()
         isSending = true
         Task {
@@ -93,7 +95,7 @@ final class Exporter {
                 guard ask.runModal() == .alertFirstButtonReturn else { return }
 
                 values.port = machine.port
-                let port = try await values.upload(gcode: project.render(sheet: sheet), name: name)
+                let port = try await values.upload(gcode: gcode, name: name)
                 let done = NSAlert()
                 done.icon = Self.symbol("checkmark.circle.fill", .systemGreen)
                 done.messageText = "Sheet \(sheet + 1) is loaded in CNCjs"

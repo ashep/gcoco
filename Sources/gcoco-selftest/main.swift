@@ -576,6 +576,89 @@ test("SavedLayout/NewerVersionRefused") {
     }
 }
 
+test("SavedLayout/ProjectSettings") {
+    // Name and stock survive a round trip; the layout file of a version before
+    // projects, which has neither, still opens.
+    let settings = SavedLayout.Settings(width: 280, height: 200, spacing: 2.5, fill: .up, rotate: false)
+    let layout = SavedLayout(pieces: [], sheets: [], currentSheet: 0, name: "Box", settings: settings)
+    let decoded = try JSONDecoder().decode(SavedLayout.self, from: JSONEncoder().encode(layout))
+    check(decoded.name == "Box" && decoded.settings == settings, "got \(decoded)")
+    let old = try JSONDecoder().decode(SavedLayout.self, from: Data(#"{"version":1,"pieces":[],"sheets":[],"currentSheet":0}"#.utf8))
+    check(old.name == nil && old.settings == nil, "old layout: \(old)")
+}
+
+// MARK: - ProjectStore
+
+func withTemporaryFolder(_ body: (URL) throws -> Void) throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gcoco-selftest-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try body(dir)
+}
+
+func saveEmptyProject(_ store: ProjectStore, _ id: UUID) throws {
+    try SavedLayout(pieces: [], sheets: [], currentSheet: 0, name: store.name(of: id)).write(to: store.url(for: id))
+}
+
+test("ProjectStore/ListsMostRecentFirst") {
+    try withTemporaryFolder { dir in
+        var store = ProjectStore(directory: dir)
+        check(store.isNew && store.projects.isEmpty, "a missing folder should be new and empty")
+        let a = store.add(name: "A", at: Date(timeIntervalSince1970: 1))
+        let b = store.add(name: "B", at: Date(timeIntervalSince1970: 2))
+        for id in [a, b] { try saveEmptyProject(store, id) }
+        store.markOpened(a, at: Date(timeIntervalSince1970: 3))
+        store.rename(b, to: "Box")
+        try store.writeIndex()
+        let again = ProjectStore(directory: dir)
+        check(!again.isNew && again.projects == store.projects, "read back \(again.projects)")
+        check(again.projects.map(\.name) == ["A", "Box"], "order \(again.projects.map(\.name))")
+    }
+}
+
+test("ProjectStore/UniqueNames") {
+    var store = ProjectStore(directory: URL(fileURLWithPath: "/nonexistent"))
+    let a = store.add(name: " Box ")
+    let b = store.add(name: "box")
+    check(store.name(of: a) == "Box" && store.name(of: b) == "box 2", "names \(store.projects.map(\.name))")
+    check(store.uniqueName("BOX") == "BOX 3" && store.uniqueName("  ") == "Untitled", "unique names")
+    store.rename(a, to: "Box") // its own name is not taken
+    check(store.name(of: a) == "Box", "renamed to \(store.name(of: a) ?? "-")")
+}
+
+test("ProjectStore/IndexFollowsFiles") {
+    // A lost or damaged index hides no project, a vanished file leaves no
+    // entry, and other files are not listed.
+    try withTemporaryFolder { dir in
+        var store = ProjectStore(directory: dir)
+        let a = store.add(name: "A"), b = store.add(name: "B")
+        for id in [a, b] { try saveEmptyProject(store, id) }
+        try store.writeIndex()
+        try FileManager.default.removeItem(at: store.url(for: b))
+        check(ProjectStore(directory: dir).projects.map(\.id) == [a], "a vanished file is still listed")
+        try Data("junk".utf8).write(to: dir.appendingPathComponent("index.json"))
+        try Data("junk".utf8).write(to: dir.appendingPathComponent("\(UUID().uuidString).json"))
+        let rebuilt = ProjectStore(directory: dir)
+        check(rebuilt.projects.map(\.id) == [a] && rebuilt.name(of: a) == "A", "rebuilt \(rebuilt.projects)")
+    }
+}
+
+test("ProjectStore/DeleteKeepsProjectIfTrashFails") {
+    try withTemporaryFolder { dir in
+        var store = ProjectStore(directory: dir)
+        let a = store.add(name: "A")
+        try saveEmptyProject(store, a)
+        struct NoTrash: Error {}
+        do {
+            try store.delete(a) { _ in throw NoTrash() }
+            check(false, "expected an error")
+        } catch is NoTrash {}
+        check(store.projects.map(\.id) == [a], "project lost")
+        var trashed: URL?
+        try store.delete(a) { trashed = $0 }
+        check(trashed == store.url(for: a) && store.projects.isEmpty, "not deleted")
+    }
+}
+
 // MARK: - LayoutCheck
 
 test("LayoutCheck/Issues") {

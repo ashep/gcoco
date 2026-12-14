@@ -65,13 +65,30 @@ GcoCo ships as a macOS app (macOS 14 or later) as well as a command-line tool, `
   loads the current sheet straight into [CNCjs](#sending-to-cncjs) on another computer. The same commands are in the
   File menu.
 
-Work area, spacing, safe Z, snap and fill direction are set in the sidebar and remembered between launches.
+Safe Z, rapid travel and snap are set in the sidebar and shared by all projects; the other sidebar settings belong to
+the open [project](#projects).
 **GcoCo ▸ Settings… ▸ G-code** (⌘,) holds G-code added to every exported or sent file: at the start, before the
 first move (for example `G53 G0 Z0`, which raises the tool to the top of travel on a homed machine; when it moves
 Z, the tool stays there and travels to the first piece at that height), and at the
-end, before the final `M2` (for example `M5` to stop the spindle, or a move that parks the machine). **Save
-Layout** (⌘S) keeps the pieces and their positions until the next launch; quitting or closing the window with
-unsaved changes offers to save them.
+end, before the final `M2` (for example `M5` to stop the spindle, or a move that parks the machine).
+
+### Projects
+
+Each job can be a project of its own. The menu at the left of the toolbar shows the open project and switches to
+another, most recently used first; the same menu and the **Project** menu create (**⌘N**), rename, duplicate and
+delete projects. GcoCo opens the last used project at launch.
+
+- A project keeps its pieces with their G-code, positions, turns and disabled marks, and its work area, spacing, fill
+  direction and **Rotate pieces when arranging**. The G-code is a copy: moving or deleting the original files changes
+  nothing, and after exporting a part again from your CAM software you need to add the new file. Safe Z, rapid travel,
+  snap, start and end G-code and the CNCjs connection are shared by all projects. A new project starts with the open
+  one's work area.
+- Changes are saved by themselves, so there is nothing to save when switching or quitting. Undo works until you switch
+  to another project. To try something without risk, duplicate the project first.
+- Deleting a project moves it to the Trash.
+
+Projects are stored in `~/Library/Application Support/GcoCo/Projects`. The layout saved by GcoCo 1.1 or earlier becomes
+the first project, "Untitled".
 
 ### Sending to CNCjs
 

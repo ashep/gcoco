@@ -11,8 +11,9 @@ struct SheetItem: Identifiable, Hashable {
     var disabled = false
 }
 
-/// Everything the window shows: loaded pieces, how they are laid out on
-/// sheets (one output file each), and the machine settings.
+/// Everything the window shows: the open project's pieces and how they are laid
+/// out on sheets (one output file each), the machine settings, and the list of
+/// projects to switch to. Changes are saved by themselves.
 @Observable
 @MainActor
 final class Project {
@@ -22,16 +23,23 @@ final class Project {
     }
     var currentSheet = 0 {
         didSet {
+            if currentSheet != oldValue { markChanged() }
             // Keep the selection on the visible sheet.
             if let s = selection, sheetIndex(of: s) != currentSheet { selection = nil }
         }
     }
     var selection: UUID?
-    var isLoading = false
+    /// Files are being read: added pieces or a project being opened.
+    var isLoading: Bool { filesLoading > 0 || isOpening }
+    private var filesLoading = 0
+    private var isOpening = false
 
-    var width: Double { didSet { save("width", width) } }
-    var height: Double { didSet { save("height", height) } }
-    var spacing: Double { didSet { save("spacing", spacing) } }
+    // Work area, spacing, fill direction and rotation belong to the project. The
+    // last used values are also kept in UserDefaults, for a layout without its own.
+    var width: Double { didSet { save("width", width); if width != oldValue { markChanged() } } }
+    var height: Double { didSet { save("height", height); if height != oldValue { markChanged() } } }
+    var spacing: Double { didSet { save("spacing", spacing); if spacing != oldValue { markChanged() } } }
+    // Safe Z, rapid travel and snap describe the machine and the user, and are shared by all projects.
     var safeZ: Double { didSet { save("safeZ", safeZ) } }
     /// Whether exported files turn slow travel (G1 at or above `safeZ`) into G0.
     var rapidTravel: Bool { didSet { UserDefaults.standard.set(rapidTravel, forKey: "rapidTravel") } }
@@ -39,9 +47,19 @@ final class Project {
     var snap: Double { didSet { save("snap", snap) } }
     static let snapChoices: [Double] = [0, 0.1, 0.5, 1, 2, 5, 10]
     /// Which way automatic placement fills a sheet first.
-    var fillDirection: FillDirection { didSet { UserDefaults.standard.set(fillDirection.rawValue, forKey: "fillDirection") } }
+    var fillDirection: FillDirection {
+        didSet {
+            UserDefaults.standard.set(fillDirection.rawValue, forKey: "fillDirection")
+            if fillDirection != oldValue { markChanged() }
+        }
+    }
     /// Whether automatic placement may turn pieces 90°.
-    var allowRotation: Bool { didSet { UserDefaults.standard.set(allowRotation, forKey: "allowRotation") } }
+    var allowRotation: Bool {
+        didSet {
+            UserDefaults.standard.set(allowRotation, forKey: "allowRotation")
+            if allowRotation != oldValue { markChanged() }
+        }
+    }
 
     /// Stable colour slot per piece, in the order pieces were added.
     private(set) var colorSlots: [UUID: Int] = [:]
@@ -64,48 +82,124 @@ final class Project {
         rapidTravel = d.object(forKey: "rapidTravel") == nil ? true : d.bool(forKey: "rapidTravel")
         snap = load("snap", 5)
         fillDirection = d.string(forKey: "fillDirection").flatMap(FillDirection.init(rawValue:)) ?? .right
-        restore()
+        openAtLaunch()
     }
 
-    // MARK: - Saving between launches
+    // MARK: - Projects
 
-    /// Where ⌘S keeps the layout: ~/Library/Application Support/GcoCo/layout.json.
-    static let layoutURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("GcoCo", isDirectory: true)
-        .appendingPathComponent("layout.json")
+    /// ~/Library/Application Support/GcoCo, or GCOCO_DATA_DIR to try things out
+    /// without touching the real projects.
+    private static let dataURL = ProcessInfo.processInfo.environment["GCOCO_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("GcoCo", isDirectory: true)
+    /// The single layout kept by versions before projects. Read once, never changed.
+    private static let legacyLayoutURL = dataURL.appendingPathComponent("layout.json")
 
-    /// Whether the layout changed since it was last saved with ⌘S (or restored).
-    private(set) var hasUnsavedChanges = false
-    @ObservationIgnored private var restoring = false
+    private var store = ProjectStore(directory: dataURL.appendingPathComponent("Projects", isDirectory: true))
+    private(set) var currentProject = UUID()
 
-    private func markChanged() {
-        if !restoring { hasUnsavedChanges = true }
-    }
+    /// Most recently opened first, so the open project leads.
+    var projects: [ProjectStore.Info] { store.projects }
+    var name: String { store.name(of: currentProject) ?? "Untitled" }
 
-    /// Writes the layout (⌘S); it is restored at the next launch.
-    func save() throws {
-        let ordered = pieces.values.sorted { colorSlots[$0.id, default: 0] < colorSlots[$1.id, default: 0] }
-        let layout = SavedLayout(pieces: ordered,
-                                 sheets: sheets.map { $0.map { (id: $0.id, offset: $0.offset) } },
-                                 currentSheet: currentSheet,
-                                 disabled: Set(sheets.joined().filter(\.disabled).map(\.id)))
-        try layout.write(to: Self.layoutURL)
-        hasUnsavedChanges = false
-    }
+    func uniqueProjectName(_ name: String) -> String { store.uniqueName(name) }
+    func projectURL(_ id: UUID) -> URL { store.url(for: id) }
 
-    private func restore() {
-        guard FileManager.default.fileExists(atPath: Self.layoutURL.path) else { return }
-        restoring = true
-        defer { restoring = false }
-        do {
-            let saved = try SavedLayout.read(from: Self.layoutURL)
-            let (restored, items) = try saved.restore()
-            for p in restored {
-                pieces[p.id] = p
-                colorSlots[p.id] = nextColorSlot
-                nextColorSlot += 1
+    /// What went wrong while opening at launch, to be shown once there is a window.
+    @ObservationIgnored private(set) var launchError: String?
+
+    /// Opens the last used project; without any, the old single layout or an empty project.
+    private func openAtLaunch() {
+        var problems: [String] = []
+        for info in store.projects {
+            do {
+                show(try Loaded(store.url(for: info.id)), as: info.id)
+                break
+            } catch {
+                problems.append("“\(info.name)” could not be opened: \(error.localizedDescription)")
             }
+        }
+        if store.name(of: currentProject) == nil {
+            var legacy: Loaded?
+            if store.isNew, FileManager.default.fileExists(atPath: Self.legacyLayoutURL.path) {
+                do { legacy = try Loaded(Self.legacyLayoutURL) } catch {
+                    problems.append("The saved layout could not be opened: \(error.localizedDescription) It is still at \(Self.legacyLayoutURL.path).")
+                }
+            }
+            do {
+                show(legacy ?? Loaded(), as: store.add(name: "Untitled"))
+                try saveNew()
+            } catch {
+                problems.append("The project could not be saved: \(error.localizedDescription)")
+            }
+        }
+        launchError = problems.isEmpty ? nil : problems.joined(separator: "\n\n")
+    }
+
+    /// Switches to another project, saving the open one first. If either
+    /// fails, the open one stays.
+    func open(_ id: UUID) async throws {
+        guard id != currentProject, !isLoading else { return }
+        isOpening = true
+        defer { isOpening = false }
+        let url = store.url(for: id)
+        let loaded = try await Task.detached(priority: .userInitiated) { try Loaded(url) }.value
+        try flush() // after reading: the open project can still be edited meanwhile
+        show(loaded, as: id)
+    }
+
+    /// Opens a new empty project with the open one's work area.
+    func create(named name: String) throws {
+        guard !isLoading else { return }
+        try flush()
+        show(Loaded(), as: store.add(name: name))
+        try saveNew()
+    }
+
+    /// Copies the open project and opens the copy.
+    func duplicateProject() throws {
+        guard !isLoading else { return }
+        try flush()
+        currentProject = store.add(name: "\(name) copy")
+        undoStack = []
+        redoStack = []
+        try saveNew()
+    }
+
+    func renameProject(to name: String) {
+        store.rename(currentProject, to: name)
+        writeIndex()
+        markChanged() // the name is in the project's file too
+    }
+
+    /// Moves the open project to the Trash and opens the next one that can be
+    /// read, or an empty one.
+    func deleteProject() async throws {
+        guard !isLoading else { return }
+        let old = currentProject
+        try flush()
+        for other in store.projects where other.id != old {
+            if (try? await open(other.id)) != nil { break }
+        }
+        if currentProject == old { try create(named: "Untitled") }
+        try store.delete(old)
+        writeIndex()
+    }
+
+    /// A project read from disk and parsed, ready to show.
+    private struct Loaded: Sendable {
+        var pieces: [Piece] = []
+        var sheets: [[SheetItem]] = []
+        var currentSheet = 0
+        var settings: SavedLayout.Settings?
+
+        init() {}
+
+        init(_ url: URL) throws {
+            let saved = try SavedLayout.read(from: url)
+            let (restored, items) = try saved.restore()
             let disabled = saved.disabledIDs
+            pieces = restored
             sheets = items.map { $0.map { SheetItem(id: $0.id, offset: $0.offset, disabled: disabled.contains($0.id)) } }
             // Pieces the file listed but placed on no sheet still need one.
             let placed = Set(sheets.joined().map(\.id))
@@ -113,9 +207,112 @@ final class Project {
                 sheets.append([SheetItem(id: p.id, offset: Point(x: -p.box.minX, y: -p.box.minY))])
             }
             currentSheet = min(max(saved.currentSheet, 0), max(sheets.count - 1, 0))
-        } catch {
-            NSLog("GcoCo: could not restore the saved layout: \(error)")
+            settings = saved.settings
         }
+    }
+
+    /// Replaces everything on screen with a project. Undo does not reach across projects.
+    private func show(_ loaded: Loaded, as id: UUID) {
+        restoring = true
+        defer { restoring = false }
+        currentProject = id
+        store.markOpened(id)
+        selection = nil
+        undoStack = []
+        redoStack = []
+        pathCache = [:]
+        pathsBuilding = []
+        pieces = Dictionary(loaded.pieces.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        colorSlots = Dictionary(loaded.pieces.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        nextColorSlot = loaded.pieces.count
+        sheets = loaded.sheets
+        currentSheet = loaded.currentSheet
+        if let s = loaded.settings {
+            width = s.width
+            height = s.height
+            spacing = s.spacing
+            fillDirection = s.fill
+            allowRotation = s.rotate
+        }
+        // A new project is listed only once its file exists (`saveNew`).
+        if FileManager.default.fileExists(atPath: store.url(for: id).path) { writeIndex() }
+    }
+
+    // MARK: - Saving
+
+    /// Set while the last attempt to save failed.
+    private(set) var saveError: String?
+    /// Counts changes; the project is saved when `savedRevision` has caught up.
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored private var savedRevision = 0
+    @ObservationIgnored private var restoring = false
+    @ObservationIgnored private var autosave: Task<Void, Never>?
+    /// Writes happen here one after another, so an older state never replaces a newer one.
+    private static let disk = DispatchQueue(label: "gcoco.save", qos: .utility)
+
+    /// Saves in the background once nothing has changed for a second.
+    private func markChanged() {
+        guard !restoring else { return }
+        revision += 1
+        autosave?.cancel()
+        autosave = Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            let write = writer(), revision = revision
+            let result = await withCheckedContinuation { done in
+                Self.disk.async { done.resume(returning: Result { try write() }) }
+            }
+            finishSave(result, revision)
+        }
+    }
+
+    /// Saves now if anything is unsaved, including a number still being typed.
+    func flush() throws {
+        for window in NSApp?.windows ?? [] where window.firstResponder is NSText { window.makeFirstResponder(nil) }
+        autosave?.cancel()
+        guard revision != savedRevision else { return }
+        let write = writer()
+        let result = Self.disk.sync { Result { try write() } }
+        finishSave(result, revision)
+        try result.get()
+    }
+
+    private func saveNew() throws {
+        revision += 1
+        try flush()
+        writeIndex()
+    }
+
+    private func finishSave(_ result: Result<Void, Error>, _ revision: Int) {
+        switch result {
+        case .success:
+            savedRevision = max(savedRevision, revision)
+            saveError = nil
+        case .failure(let error):
+            // Late news of an older attempt, if a newer one has succeeded since.
+            if revision > savedRevision { saveError = error.localizedDescription }
+        }
+    }
+
+    /// Writes the project as it is now. Encoding large programs takes a while,
+    /// so that part is left to whoever calls the result.
+    private func writer() -> @Sendable () throws -> Void {
+        let ordered = pieces.values.sorted { colorSlots[$0.id, default: 0] < colorSlots[$1.id, default: 0] }
+        let sheets = sheets, currentSheet = currentSheet, name = name, url = store.url(for: currentProject)
+        let settings = SavedLayout.Settings(width: width, height: height, spacing: spacing,
+                                            fill: fillDirection, rotate: allowRotation)
+        return {
+            try SavedLayout(pieces: ordered,
+                            sheets: sheets.map { $0.map { (id: $0.id, offset: $0.offset) } },
+                            currentSheet: currentSheet,
+                            disabled: Set(sheets.joined().filter(\.disabled).map(\.id)),
+                            name: name, settings: settings).write(to: url)
+        }
+    }
+
+    /// The index can be rebuilt from the project files, so a failure is only logged.
+    private func writeIndex() {
+        do { try store.writeIndex() } catch { NSLog("GcoCo: could not write the project list: \(error)") }
     }
 
     private func save(_ key: String, _ value: Double) {
@@ -193,6 +390,7 @@ final class Project {
         Task {
             let path = await Task.detached(priority: .userInitiated) { Toolpath(piece) }.value
             pathsBuilding.remove(id)
+            guard pieces[id] != nil else { return } // removed, or another project was opened
             pathCache[id] = path
             builtPaths += 1
         }
@@ -205,6 +403,7 @@ final class Project {
     /// and where they sit. Pieces are values sharing their source lines, so a
     /// snapshot is cheap.
     struct Snapshot: Equatable {
+        var project: UUID
         var pieces: [UUID: Piece]
         var sheets: [[SheetItem]]
         var colorSlots: [UUID: Int]
@@ -220,13 +419,14 @@ final class Project {
     private static let undoLimit = 200
 
     func snapshot() -> Snapshot {
-        Snapshot(pieces: pieces, sheets: sheets, colorSlots: colorSlots)
+        Snapshot(project: currentProject, pieces: pieces, sheets: sheets, colorSlots: colorSlots)
     }
 
     /// Makes the change since `before` one undo step; nothing if nothing changed
     /// (e.g. a click on a piece without dragging it).
     func recordUndo(_ before: Snapshot) {
-        guard before != snapshot() else { return }
+        // A drag can outlast a switch to another project; its step means nothing there.
+        guard before.project == currentProject, before != snapshot() else { return }
         undoStack.append(before)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
         redoStack = []
@@ -258,8 +458,10 @@ final class Project {
 
     /// Parses files off the main thread and adds them to free space on the sheets.
     func add(_ urls: [URL]) async -> [String] {
-        isLoading = true
-        defer { isLoading = false }
+        // Files dropped while a project opens go into that project.
+        while isOpening { try? await Task.sleep(for: .milliseconds(50)) }
+        filesLoading += 1
+        defer { filesLoading -= 1 }
         let results = await Task.detached(priority: .userInitiated) { Self.parse(urls) }.value
 
         let added = results.compactMap(\.0)

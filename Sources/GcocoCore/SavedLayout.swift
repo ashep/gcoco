@@ -1,7 +1,7 @@
 import Foundation
 
-/// A layout as stored between launches: every piece's source G-code, name and
-/// rotation, and where each piece sits on which sheet. Geometry is not stored;
+/// A project as stored on disk: every piece's source G-code, name and rotation,
+/// where each piece sits on which sheet, and the stock it was laid out for. Geometry is not stored;
 /// it is parsed again on load, so the file stays valid when the parser changes.
 public struct SavedLayout: Codable, Equatable, Sendable {
     public struct SavedPiece: Codable, Equatable, Sendable {
@@ -19,6 +19,24 @@ public struct SavedLayout: Codable, Equatable, Sendable {
         public var y: Double
     }
 
+    /// What a layout is made for; machine settings such as safe Z are not here,
+    /// so an old project never brings back an outdated clearance height.
+    public struct Settings: Codable, Equatable, Sendable {
+        public var width: Double
+        public var height: Double
+        public var spacing: Double
+        public var fill: FillDirection
+        public var rotate: Bool
+
+        public init(width: Double, height: Double, spacing: Double, fill: FillDirection, rotate: Bool) {
+            self.width = width
+            self.height = height
+            self.spacing = spacing
+            self.fill = fill
+            self.rotate = rotate
+        }
+    }
+
     public static let currentVersion = 1
 
     public var version = SavedLayout.currentVersion
@@ -28,12 +46,17 @@ public struct SavedLayout: Codable, Equatable, Sendable {
     public var currentSheet: Int
     /// Pieces left out of exported files; absent in layouts saved before it existed.
     public var disabled: [UUID]?
+    /// The project's name and stock; absent in the single layout kept by versions before projects.
+    public var name: String?
+    public var settings: Settings?
 
     /// Ids of the pieces left out of exported files.
     public var disabledIDs: Set<UUID> { Set(disabled ?? []) }
 
     public init(pieces: [Piece], sheets: [[(id: UUID, offset: Point)]], currentSheet: Int,
-                disabled: Set<UUID> = []) {
+                disabled: Set<UUID> = [], name: String? = nil, settings: Settings? = nil) {
+        self.name = name
+        self.settings = settings
         self.pieces = pieces.map {
             SavedPiece(id: $0.id, name: $0.name, text: $0.lines.joined(separator: "\n"), rotation: $0.rotation.degrees)
         }

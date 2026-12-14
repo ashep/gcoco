@@ -5,6 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var project: Project
     let exporter: Exporter
+    let actions: ProjectActions
     @State private var dropTargeted = false
 
     var body: some View {
@@ -15,6 +16,18 @@ struct ContentView: View {
             detail
         }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Menu {
+                    ProjectList(project: project, actions: actions)
+                    Divider()
+                    Button("New Project…") { actions.new() }
+                    ProjectCommands(project: project, actions: actions)
+                } label: {
+                    Text(project.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
+                }
+                .help("Switch to another project, or create one")
+                .disabled(project.isLoading)
+            }
             ToolbarItemGroup {
                 Button { addFiles() } label: { Label("Add Files…", systemImage: "plus") }
                     .keyboardShortcut("o")
@@ -53,13 +66,12 @@ struct ContentView: View {
     }
 
     private var subtitle: String {
-        let edited = project.hasUnsavedChanges ? "Edited" : ""
-        if project.isEmpty { return edited }
+        if let error = project.saveError { return "Not saved: \(error)" }
+        if project.isEmpty { return "" }
         let sheets = project.sheets.count
         let disabled = project.disabledCount
-        let count = "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
+        return "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
             + (disabled > 0 ? ", \(disabled) disabled" : "")
-        return edited.isEmpty ? count : "\(count) — \(edited)"
     }
 
     @ViewBuilder private var detail: some View {

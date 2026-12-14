@@ -8,7 +8,7 @@ struct GcocoApp: App {
 
     var body: some Scene {
         Window("GcoCo", id: "main") {
-            ContentView(project: project, exporter: delegate.exporter)
+            ContentView(project: project, exporter: delegate.exporter, actions: delegate.actions)
                 .frame(minWidth: 820, minHeight: 520)
         }
         .commands {
@@ -17,7 +17,6 @@ struct GcocoApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Clear All Pieces") { project.removeAll() }
-                    .keyboardShortcut("n")
                     .disabled(project.isEmpty)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -29,9 +28,6 @@ struct GcocoApp: App {
                     .disabled(project.redoStack.isEmpty)
             }
             CommandGroup(after: .newItem) {
-                Button("Save Layout") { delegate.saveLayout() }
-                    .keyboardShortcut("s")
-                Divider()
                 Button("Export All Sheets…") { delegate.exporter.exportAll() }
                     .keyboardShortcut("e")
                     .disabled(!delegate.exporter.canExport)
@@ -40,6 +36,15 @@ struct GcocoApp: App {
                     .disabled(!delegate.exporter.canExport)
                 Button("Send Current Sheet to CNCjs") { delegate.exporter.sendCurrentSheet() }
                     .disabled(!delegate.exporter.canSend)
+            }
+            CommandMenu("Project") {
+                Button("New Project…") { delegate.actions.new() }
+                    .keyboardShortcut("n")
+                    .disabled(project.isLoading)
+                ProjectCommands(project: project, actions: delegate.actions)
+                Divider()
+                ProjectList(project: project, actions: delegate.actions)
+                    .disabled(project.isLoading)
             }
             CommandMenu("Piece") {
                 Button("Rotate Clockwise") { if let id = project.selection { project.rotate(id, clockwise: true) } }
@@ -101,15 +106,17 @@ enum AboutPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let project = Project()
     let cncjs = CNCjsSettings()
+    lazy var actions = ProjectActions(project: project)
     lazy var exporter = Exporter(project: project, cncjs: cncjs)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when started as a bare executable (`swift run GcocoApp`) rather than from the .app bundle.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // Closing the main window quits. AppKit's own "quit after the last window
-        // closed" is off: it also fires when the save question closes, before the
-        // main window is back, and would ask again.
+        if let problem = project.launchError {
+            DispatchQueue.main.async { ProjectActions.report("Not everything could be opened", problem) }
+        }
+        // Closing the main window quits.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil,
                                                queue: .main) { note in
             guard let closing = note.object as? NSWindow, !(closing is NSPanel), closing.canBecomeMain else { return }
@@ -118,19 +125,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 let open = NSApp.windows.contains { $0.isVisible && !($0 is NSPanel) && $0.canBecomeMain }
                 if !open { NSApp.terminate(nil) }
-            }
-        }
-        // Ask before the window closes, while it is still on screen: route its
-        // close button (File ▸ Close and ⌘W press it too) to `closeClicked`.
-        // Replacing the window's delegate instead makes SwiftUI drop the window.
-        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil,
-                                               queue: .main) { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let self, let window = note.object as? NSWindow, self.isMainWindow(window),
-                      let button = window.standardWindowButton(.closeButton),
-                      button.action != #selector(AppDelegate.closeClicked(_:)) else { return }
-                button.target = self
-                button.action = #selector(AppDelegate.closeClicked(_:))
             }
         }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -142,11 +136,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// opposed to Settings, About and panels.
     private func isMainWindow(_ window: NSWindow?) -> Bool {
         window?.identifier?.rawValue.hasPrefix("main") == true
-    }
-
-    @objc func closeClicked(_ sender: NSButton) {
-        guard let window = sender.window, confirmQuit() else { return }
-        window.close()
     }
 
     /// ⌘Z: undoes typing in a number field while one is being edited, else the
@@ -167,45 +156,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Saves the layout (⌘S), reporting a failure.
-    @discardableResult
-    func saveLayout() -> Bool {
-        do {
-            try project.save()
-            return true
-        } catch {
-            NSAlert(error: error).runModal()
-            return false
-        }
-    }
-
+    /// Projects save themselves, so quitting only asks when that fails.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        confirmQuit() ? .terminateNow : .terminateCancel
-    }
-
-    /// Set once the user has chosen Save or Don't Save, so closing the window
-    /// and the quit that follows ask only once.
-    private var quitConfirmed = false
-
-    /// Offers to save a layout changed since the last ⌘S. False means cancel.
-    private func confirmQuit() -> Bool {
-        guard project.hasUnsavedChanges, !quitConfirmed else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Save the layout before quitting?"
-        alert.informativeText = "Saved pieces and their positions are opened again at the next launch. Without saving, the changes since the last save are lost."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Don't Save")
-        alert.buttons[2].hasDestructiveAction = true
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            quitConfirmed = saveLayout()
-        case .alertThirdButtonReturn:
-            quitConfirmed = true
-        default:
-            quitConfirmed = false
+        while true {
+            do {
+                try project.flush()
+                return .terminateNow
+            } catch {
+                // No Cancel: the window may already be closed.
+                let alert = NSAlert()
+                alert.alertStyle = .critical
+                alert.messageText = "“\(project.name)” could not be saved"
+                alert.informativeText = "\(error.localizedDescription) If you quit now, the latest changes are lost."
+                alert.addButton(withTitle: "Try Again")
+                alert.addButton(withTitle: "Quit Anyway")
+                alert.buttons[1].hasDestructiveAction = true
+                if alert.runModal() == .alertSecondButtonReturn { return .terminateNow }
+            }
         }
-        return quitConfirmed
     }
 
     /// The Piece menu's ⌘ shortcuts, matched by physical key. SwiftUI menu
@@ -244,16 +212,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             undo()
         case (6, [.command, .shift]):
             redo()
-        case (1, [.command]): // S
-            saveLayout()
+        case (45, [.command]): // N
+            actions.new()
+        case (1, [.command]): // S: projects save themselves; the habit just saves at once
+            actions.save()
         case (14, [.command]): // E
             exporter.exportAll()
         case (14, [.command, .option]):
             exporter.exportCurrentSheet()
-        case (13, [.command]): // W: close through the same question as the close button
-            guard let window = event.window, let button = window.standardWindowButton(.closeButton),
-                  button.action == #selector(closeClicked(_:)) else { return false }
-            closeClicked(button)
+        case (13, [.command]): // W
+            event.window?.performClose(nil)
         case (51, []), (117, []): // Delete (Backspace) and Forward Delete, unless typing in a field
             guard let id, !(event.window?.firstResponder is NSText) else { return false }
             project.remove(id)

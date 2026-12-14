@@ -23,7 +23,7 @@ public struct PackResult: Sendable {
 }
 
 /// Which way automatic placement fills the working area first.
-public enum FillDirection: String, CaseIterable, Sendable {
+public enum FillDirection: String, CaseIterable, Codable, Sendable {
     /// Rows along X from the origin, then upwards: the unused stock is left as a strip along the top.
     case right
     /// Columns along Y from the origin, then rightwards: the unused stock is left as a strip on the right.
