@@ -10,10 +10,11 @@ Designed for Grbl and LinuxCNC machines. Handles standard G-code from common CAM
 
 **[Download the latest release](https://github.com/ashep/gcoco/releases/latest)**: the macOS app, Apple Silicon and Intel, macOS 14 or later. See [Installation](#installation) for the first launch.
 
-![GcoCo with the seven parts of a plywood enclosure nested on one sheet](assets/screenshot.png)
+![GcoCo with the twelve parts of two plywood enclosures nested on two sheets](assets/screenshot.png)
 
-*Five parts of a plywood enclosure on a 280 × 200 mm work area: the cutting toolpaths of each part, the selected part
-highlighted, a second sheet for what doesn't fit, and the machine settings in the sidebar.*
+*The parts of two plywood enclosures on a 280 × 200 mm work area: the cutting toolpaths of each part, the selected
+part highlighted, a second sheet for what doesn't fit, the project menu at the top, and the machine settings in the
+sidebar.*
 
 ## How it works
 
