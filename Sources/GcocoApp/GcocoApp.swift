@@ -106,6 +106,7 @@ enum AboutPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let project = Project()
     let cncjs = CNCjsSettings()
+    private var titleObservation: NSKeyValueObservation?
     lazy var actions = ProjectActions(project: project)
     lazy var exporter = Exporter(project: project, cncjs: cncjs)
 
@@ -125,6 +126,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 let open = NSApp.windows.contains { $0.isVisible && !($0 is NSPanel) && $0.canBecomeMain }
                 if !open { NSApp.terminate(nil) }
+            }
+        }
+        // The project menu in the toolbar stands in for the title. SwiftUI shows
+        // the title again whenever it updates the toolbar, so watch for that.
+        NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, self.titleObservation == nil,
+                      self.isMainWindow(window) else { return }
+                window.toolbarStyle = .unified // hiding the title makes it compact otherwise
+                self.titleObservation = window.observe(\.titleVisibility, options: .initial) { window, _ in
+                    MainActor.assumeIsolated {
+                        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+                    }
+                }
             }
         }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in

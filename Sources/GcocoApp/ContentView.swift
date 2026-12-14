@@ -17,17 +17,27 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Menu {
-                    ProjectList(project: project, actions: actions)
-                    Divider()
-                    Button("New Project…") { actions.new() }
-                    ProjectCommands(project: project, actions: actions)
-                } label: {
-                    Text(project.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
+                HStack(spacing: 8) {
+                    Menu {
+                        ProjectList(project: project, actions: actions)
+                        Divider()
+                        Button("New Project…") { actions.new() }
+                        ProjectCommands(project: project, actions: actions)
+                    } label: {
+                        Text(project.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
+                    }
+                    .help("Switch to another project, or create one")
+                    .disabled(project.isLoading)
+                    if let error = project.saveError {
+                        Label("Not saved", systemImage: "exclamationmark.triangle.fill")
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(.red)
+                            .help("The latest changes could not be saved: \(error)")
+                    }
                 }
-                .help("Switch to another project, or create one")
-                .disabled(project.isLoading)
             }
+            // Without a visible title nothing else pushes the buttons to the right.
+            ToolbarItem { Spacer() }
             ToolbarItemGroup {
                 Button { addFiles() } label: { Label("Add Files…", systemImage: "plus") }
                     .keyboardShortcut("o")
@@ -57,21 +67,12 @@ struct ContentView: View {
                 .disabled(!exporter.canSend)
             }
         }
-        .navigationTitle("GcoCo")
-        .navigationSubtitle(subtitle)
+        // Not drawn (AppDelegate hides it): for Mission Control and the Window menu.
+        .navigationTitle(project.name)
         .dropDestination(for: URL.self) { urls, _ in
             Task { await add(urls) }
             return true
         } isTargeted: { dropTargeted = $0 }
-    }
-
-    private var subtitle: String {
-        if let error = project.saveError { return "Not saved: \(error)" }
-        if project.isEmpty { return "" }
-        let sheets = project.sheets.count
-        let disabled = project.disabledCount
-        return "\(project.pieces.count) piece\(project.pieces.count == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
-            + (disabled > 0 ? ", \(disabled) disabled" : "")
     }
 
     @ViewBuilder private var detail: some View {
@@ -301,7 +302,7 @@ struct StatusBar: View {
                     Text("↺ \(piece.rotation.degrees)°").foregroundStyle(.secondary)
                 }
             } else {
-                Text("Drag pieces to move them (⌥: no snap); arrows nudge (Shift: 10 mm); ⌘R rotates, ⌘D duplicates, ⌫ removes.")
+                Text("Drag to move (⌥: no snap), arrows nudge (Shift: 10 mm), ⌘R rotates, ⌘D duplicates, ⌫ removes.")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -310,12 +311,19 @@ struct StatusBar: View {
                 Label("\(problems) piece\(problems == 1 ? "" : "s") need\(problems == 1 ? "s" : "") attention", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
             }
+            Text(contents).foregroundStyle(.secondary).fixedSize()
         }
         .font(.callout)
         .padding(.horizontal, 12)
         // Fixed height: the coordinate fields are taller than a line of text,
         // and the canvas would shrink whenever a piece is selected.
         .frame(height: 34)
+    }
+
+    private var contents: String {
+        let pieces = project.pieces.count, sheets = project.sheets.count, disabled = project.disabledCount
+        return "\(pieces) piece\(pieces == 1 ? "" : "s") on \(sheets) sheet\(sheets == 1 ? "" : "s")"
+            + (disabled > 0 ? ", \(disabled) disabled" : "")
     }
 
     private func coordinate(_ axis: String, _ value: Double, set: @escaping (Double) -> Void) -> some View {

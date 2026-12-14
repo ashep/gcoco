@@ -83,7 +83,8 @@ delete projects. GcoCo opens the last used project at launch.
   nothing, and after exporting a part again from your CAM software you need to add the new file. Safe Z, rapid travel,
   snap, start and end G-code and the CNCjs connection are shared by all projects. A new project starts with the open
   one's work area.
-- Changes are saved by themselves, so there is nothing to save when switching or quitting. Undo works until you switch
+- Changes are saved by themselves, so there is nothing to save when switching or quitting. If saving fails, a red
+  **Not saved** appears next to the project menu. Undo works until you switch
   to another project. To try something without risk, duplicate the project first.
 - Deleting a project moves it to the Trash.
 
