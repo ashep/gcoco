@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # The app's version; bump it before a release (scripts/make-release.sh).
-VERSION="1.2.0"
+VERSION="1.2.1"
 APP=build/GcoCo.app
 
 rm -rf "$APP"
