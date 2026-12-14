@@ -209,7 +209,8 @@ The following codes are stripped from input files and handled at the combined fi
 
 ## Limitations
 
-Pieces are only rotated in 90° steps, and only arcs in the XY plane (`G17`) are supported. Rotation never mirrors a
+Pieces are only rotated in 90° steps, and only arcs in the XY plane (`G17`) are supported, written
+with either `I`/`J` or `R`. Rotation never mirrors a
 piece, so climb and conventional milling stay as the CAM software generated them.
 
 ## Requirements

@@ -67,7 +67,7 @@ public enum ParseError: Error, CustomStringConvertible, Equatable {
 
 public enum Parser {
     /// Parses G-code text. The bounding box covers every XY position a G0–G3
-    /// move visits; arcs are sampled at 36 points.
+    /// move visits. Arcs, given by I/J or R, are drawn as 36 chords but measured exactly.
     public static func parse(text: String, name: String) throws -> Piece {
         let lines = Lexer.lines(of: text)
         var x = 0.0, y = 0.0
@@ -96,10 +96,12 @@ public enum Parser {
             var x, y: Double
             var z: Double?
             var i = 0.0, j = 0.0
+            /// Arc radius; negative means the longer way round (more than 180°).
+            var r: Double?
             var hasXY = false, hasIJ = false
         }
 
-        /// Reads the X/Y/Z target and I/J arc-centre offsets from words.
+        /// Reads the X/Y/Z target and the arc's I/J centre offsets or R radius from words.
         func target(_ words: ArraySlice<String>) -> Target {
             var t = Target(x: x, y: y, z: z)
             for w in words {
@@ -110,6 +112,7 @@ public enum Parser {
                 case "Z": t.z = absolute ? p.value : (z ?? 0) + p.value
                 case "I": t.i = p.value; t.hasIJ = true
                 case "J": t.j = p.value; t.hasIJ = true
+                case "R": t.r = p.value
                 default: break
                 }
             }
@@ -137,6 +140,18 @@ public enum Parser {
             z = t.z
         }
 
+        /// Centre of an arc given by its radius. A radius too short to reach the
+        /// target (by rounding in semicircles) gives a semicircle.
+        func centre(to t: Target, radius: Double, clockwise: Bool) -> Point {
+            let dx = t.x - x, dy = t.y - y
+            let chord = hypot(dx, dy)
+            let height = max(0, radius * radius - chord * chord / 4).squareRoot()
+            // The shorter arc has its centre to the left of the chord going
+            // counter-clockwise, to the right going clockwise; the longer one opposite.
+            let side = clockwise == (radius < 0) ? height : -height
+            return Point(x: x + dx / 2 - dy / chord * side, y: y + dy / 2 + dx / chord * side)
+        }
+
         func arcMove(_ t: Target, clockwise: Bool) {
             // A line with neither XY nor IJ in arc mode (e.g. "Z-2") only changes height.
             guard t.hasXY || t.hasIJ else {
@@ -144,7 +159,17 @@ public enum Parser {
                 return
             }
             let travel = isTravel(t)
-            let cx = x + t.i, cy = y + t.j
+            var cx = x + t.i, cy = y + t.j
+            if let radius = t.r, t.hasXY {
+                // With equal start and end a radius does not define a circle.
+                guard t.x != x || t.y != y else {
+                    z = t.z
+                    return
+                }
+                let c = centre(to: t, radius: radius, clockwise: clockwise)
+                cx = c.x
+                cy = c.y
+            }
             let r = hypot(x - cx, y - cy)
             let start = atan2(y - cy, x - cx)
             let end = atan2(t.y - cy, t.x - cx)
@@ -156,6 +181,13 @@ public enum Parser {
             }
             // Same start and end point is a full circle.
             if t.x == x && t.y == y { sweep = clockwise ? -2 * .pi : 2 * .pi }
+            // The outermost points of the arc usually fall between the samples below.
+            let low = min(start, start + sweep), high = max(start, start + sweep)
+            for (quarter, dx, dy) in [(0.0, r, 0.0), (1, 0, r), (2, -r, 0), (3, 0, -r)] {
+                let angle = quarter * .pi / 2
+                let turns = ((low - angle) / (2 * .pi)).rounded(.up)
+                if angle + turns * 2 * .pi <= high { visit(cx + dx, cy + dy) }
+            }
             let steps = 36
             var prev = Point(x: x, y: y)
             for k in 0...steps {

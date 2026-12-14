@@ -32,7 +32,7 @@ enum Lexer {
         guard let c = word.utf8.first else { return false }
         switch c {
         case UInt8(ascii: "X"), UInt8(ascii: "Y"), UInt8(ascii: "Z"), UInt8(ascii: "F"),
-             UInt8(ascii: "I"), UInt8(ascii: "J"), UInt8(ascii: "K"),
+             UInt8(ascii: "I"), UInt8(ascii: "J"), UInt8(ascii: "K"), UInt8(ascii: "R"),
              UInt8(ascii: "A"), UInt8(ascii: "B"), UInt8(ascii: "C"):
             return true
         default:

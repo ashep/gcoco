@@ -97,6 +97,51 @@ test("Parser/FullCircle") {
     check(near(p.box, BBox(minX: -1, minY: -1, maxX: 1, maxY: 1)), "box \(p.box)")
 }
 
+test("Parser/RadiusArcs") {
+    // The same arcs written with R and with I/J must measure and draw the same.
+    let pairs = [
+        ("G3 X0 Y40 R20", "G3 X0 Y40 I0 J20"),          // semicircle
+        ("G2 X0 Y40 R20", "G2 X0 Y40 I0 J20"),
+        ("G3 X10 Y10 R10", "G3 X10 Y10 I0 J10"),        // quarter
+        ("G2 X10 Y10 R10", "G2 X10 Y10 I10 J0"),
+        ("G3 X10 Y10 R-10", "G3 X10 Y10 I10 J0"),       // the longer way round
+        ("G2 X10 Y10 R-10", "G2 X10 Y10 I0 J10"),
+        ("G3 X0 Y40 R19.9999", "G3 X0 Y40 I0 J20"),     // radius rounded too short
+        ("G3\nR10 X10 Y10", "G3\nI0 J10 X10 Y10"),      // modal, R first
+    ]
+    for (radius, centre) in pairs {
+        let a = try Parser.parse(text: "G1 X0 Y0 Z-1\n" + radius, name: "r")
+        let b = try Parser.parse(text: "G1 X0 Y0 Z-1\n" + centre, name: "ij")
+        check(near(a.box, b.box), "\(radius): box \(a.box), want \(b.box)")
+        check(a.segments.count == b.segments.count, "\(radius): \(a.segments.count) segments, want \(b.segments.count)")
+        check(zip(a.segments, b.segments).allSatisfy { near($0.to, $1.to) }, "\(radius): other path")
+    }
+    let same = try Parser.parse(text: "G1 X5 Y5\nG2 X5 Y5 R10", name: "s")
+    check(near(same.box, BBox(minX: 5, minY: 5, maxX: 5, maxY: 5)), "no circle: \(same.box)")
+}
+
+test("Parser/ArcExtentsAreExact") {
+    // A large arc whose top falls between two samples.
+    let a = 0.3, r = 500.0
+    let p = try Parser.parse(text: "G0 X\(r * cos(a)) Y\(r * sin(a))\nG3 X\(-r) Y0 I\(-r * cos(a)) J\(-r * sin(a))", name: "a")
+    check(near(p.box, BBox(minX: -r, minY: 0, maxX: r * cos(a), maxY: r)), "box \(p.box)")
+    let circle = try Parser.parse(text: "G0 X3 Y4\nG2 I-3 J-4", name: "c")
+    check(near(circle.box, BBox(minX: -5, minY: -5, maxX: 5, maxY: 5)), "circle \(circle.box)")
+}
+
+test("Combiner/RotatedRadiusArc") {
+    let base = try Parser.parse(text: "G0 X5 Y0\nG1 Z-1\nG3 Y40 R20\nG2 X30 Y60 R-25", name: "r")
+    for rotation in Rotation.allCases {
+        let p = base.rotated(by: rotation)
+        var state = Combiner.ToolState()
+        let out = p.lines.compactMap { Combiner.transform($0, by: Point(x: 100, y: 100), rotation: rotation, state: &state) }
+        let written = try Parser.parse(text: out.joined(separator: "\n"), name: "w")
+        check(zip(written.segments, p.segments).dropFirst().allSatisfy {
+            hypot($0.to.x - $1.to.x - 100, $0.to.y - $1.to.y - 100) < 0.01
+        }, "\(rotation): \(out)")
+    }
+}
+
 test("Parser/NoMoves") {
     do {
         _ = try Parser.parse(text: "G21\nM3\n", name: "a")
